@@ -25,7 +25,13 @@
 
 像素渲染主示例为 `Assets/PixelRender/PixelRenderDemo.unity`，独立 GI 示例为 `Assets/PixelRender/PixelGIDemo.unity`。编辑器验证入口位于 `Tools > TA`。
 
-当前已实现连通性 AA；GI 的水彩、油画色块处理仍处于方案讨论阶段。
+当前已实现连通性 AA；Kuwahara 色块实验已移除，现优先进行 [GI 命中与重建优化](Assets/PixelRender/GIOptimization.md)。
+
+正交相机支持 [平移像素对齐与统一渲染矩阵](Assets/PixelRender/CameraAlignment.md)，可通过 Pixel Camera 的 Camera Pixel Snap 开关对比。
+
+[物体原点对齐](Assets/PixelRender/ObjectAlignment.md)通过渲染矩阵统一平移 Pixel Snap Group 及其子模型，支持共享 Anchor；Transform 与模型形状保持不变。
+
+[独立次级像素拖尾](Assets/PixelRender/SubpixelTrail.md)使用分代属性贴图，固定方向正交相机通过读取偏移保持历史位置；与表现时钟独立，合成只保护本体实际占用像素，不保护描边或邻域。
 
 ## 版本记录
 

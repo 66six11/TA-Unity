@@ -10,7 +10,10 @@ Shader "Hidden/TA/PixelSSGI"
         float4x4 _Projection,_InverseProjection,_WorldToView;
         float4 _InformationSize,_GIStep;
         float _Radius,_Thickness,_Bias,_FilterSigma,_View;
-        int _RayCount,_RaySteps;
+        int _RayCount,_RaySteps,_RefinementSteps;
+        float4 _GITextureSize;
+        float _GIUpsampleSigma;
+        #include "PixelGIUpsample.hlsl"
         float2 SampleUV(float2 uv) { return (floor(uv*_InformationSize.xy+0.0001)+0.5)*_InformationSize.zw; }
         float4 Depth(float2 uv) { return tex2Dlod(_DepthBuffer,float4(SampleUV(uv),0,0)); }
         float3 Normal(float2 uv)
@@ -70,6 +73,7 @@ Shader "Hidden/TA/PixelSSGI"
                     float angle=rotation+ray*2.39996323;
                     float3 direction=tangent*(sqrt(u)*cos(angle))+bitangent*(sqrt(u)*sin(angle))+n*sqrt(1-u);
                     float3 origin=p+n*_Bias;
+                    float previousDistance=0;
                     [loop] for(int step=1;step<=_RaySteps;step++)
                     {
                         float distance=step*stepLength;
@@ -78,14 +82,27 @@ Shader "Hidden/TA/PixelSSGI"
                         float2 uv=Project(samplePoint);
                         if(any(uv<0) || any(uv>=1)) break;
                         float4 scene=Depth(uv);
-                        if(scene.a<0.5) continue;
+                        if(scene.a<0.5) { previousDistance=distance; continue; }
                         float delta=-samplePoint.z-scene.r;
-                        if(delta<0) continue;
+                        if(delta<0) { previousDistance=distance; continue; }
+                        // Refine the FIRST crossing only. A rejected crossing still occludes.
+                        float low=previousDistance,high=distance;
+                        [loop] for(int refine=0;refine<_RefinementSteps;refine++)
+                        {
+                            float middle=(low+high)*.5;
+                            float3 midpoint=origin+direction*middle;
+                            float2 middleUV=Project(midpoint);
+                            float4 middleDepth=Depth(middleUV);
+                            if(middleDepth.a>.5 && -midpoint.z>=middleDepth.r) high=middle;
+                            else low=middle;
+                        }
+                        distance=high;samplePoint=origin+direction*high;uv=Project(samplePoint);
+                        scene=Depth(uv);delta=-samplePoint.z-scene.r;
                         // First depth crossing blocks the ray even if radiance is zero.
-                        if(delta<=_Thickness+stepLength*abs(direction.z) && distance>2*_Bias)
+                        if(scene.a>.5 && delta>=0 && delta<=_Thickness && distance>2*_Bias)
                         {
                             float3 hitPosition=Position(uv,scene.r);
-                            if(length(hitPosition-p)>2*_Bias && dot(Normal(uv),-direction)>0.01)
+                            if(length(hitPosition-p)>2*_Bias && length(hitPosition-p)<=_Radius+_Thickness && dot(Normal(uv),-direction)>0.01)
                             {
                                 sum+=max(tex2Dlod(_Radiance,float4(SampleUV(uv),0,0)).rgb,0);
                                 hits++;
@@ -111,7 +128,7 @@ Shader "Hidden/TA/PixelSSGI"
             {
                 float4 center=Depth(i.uv);
                 if(center.a<0.5) return 0;
-                float3 n=Normal(i.uv); float4 sum=0; float weight=0;
+                float3 n=Normal(i.uv),p=Position(i.uv,center.r); float4 sum=0; float weight=0;
                 [unroll] for(int y=-1;y<=1;y++)
                 [unroll] for(int x=-1;x<=1;x++)
                 {
@@ -119,7 +136,11 @@ Shader "Hidden/TA/PixelSSGI"
                     if(any(uv<0) || any(uv>=1)) continue;
                     float4 other=Depth(uv);
                     if(other.a<0.5) continue;
-                    float w=pow(saturate(dot(n,Normal(uv))),32)*exp(-abs(other.r-center.r)/_FilterSigma)/(1+x*x+y*y);
+                    float3 otherNormal=Normal(uv),delta=Position(uv,other.r)-p;
+                    float normalWeight=dot(n,otherNormal);
+                    float planeError=max(abs(dot(n,delta)),abs(dot(otherNormal,delta)));
+                    if(normalWeight<.85 || planeError>_FilterSigma)continue;
+                    float w=pow(saturate(normalWeight),32)*exp(-planeError/_FilterSigma)/(1+x*x+y*y);
                     sum+=tex2Dlod(_RawGI,float4(uv,0,0))*w; weight+=w;
                 }
                 return sum/max(weight,1e-6);
@@ -130,6 +151,7 @@ Shader "Hidden/TA/PixelSSGI"
         {
             Name "GIOnlyPresentation"
             HLSLPROGRAM
+            #pragma target 3.5
             #pragma vertex vert_img
             #pragma fragment frag
             float4 frag(v2f_img i):SV_Target
@@ -138,7 +160,7 @@ Shader "Hidden/TA/PixelSSGI"
                 float4 raw=tex2D(_RawGI,i.uv);
                 if(_View>1.5 && _View<2.5) return float4(raw.aaa,1);
                 if(_View>2.5) return float4(raw.rgb,1);
-                return float4(tex2D(_FilteredGI,i.uv).rgb,1);
+                return float4(PixelGIReconstruct(_FilteredGI,i.uv,_GITextureSize,_GIUpsampleSigma),1);
             }
             ENDHLSL
         }

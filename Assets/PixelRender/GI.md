@@ -1,5 +1,7 @@
 # 屏幕空间 GI 实验：仅计算间接漫反射
 
+Kuwahara 和色块归并实验已移除，当前优先改进 GI 命中、几何约束降噪与边缘重建。详见 [GI 优化说明](GIOptimization.md)。
+
 小屋已进一步接入[卡通光照](Lighting.md)：启用 `PixelToonLighting` 时，GI 自动读取“直接光＋自发光”；关闭它才回到本页描述的自发光实验。下面关于 Light 不参与的说明适用于独立 GI 场景或关闭卡通光照的模式。`PixelToonLighting.View` 控制启用光照时的最终展示。
 
 ## 打开与运行

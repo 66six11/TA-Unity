@@ -10,12 +10,14 @@ namespace TA.PixelRender
         public GIView view=GIView.GIOnly;
         [Range(32,540)] public int giHeight=90;
         [Range(4,64)] public int rayCount=16;
-        [Range(8,96)] public int raySteps=48;
+        [Range(8,96)] public int raySteps=64;
+        [Range(0,8)] public int refinementSteps=5;
         [Min(0.1f)] public float radius=5;
         [Min(0.001f)] public float thickness=0.18f;
         [Min(0.001f)] public float normalBias=0.04f;
         public bool spatialDenoise=true;
         [Min(0.01f)] public float filterDepthSigma=0.3f;
+        [Min(.001f)] public float reconstructionDepthSigma=.15f;
         [Tooltip("Optional linear HDR outgoing radiance aligned to the information buffers. Overrides toon direct + emission, or emission when lighting is off. Never use final display output.")]
         public Texture externalRadiance;
         public RenderTexture RawGI { get; private set; }
@@ -51,15 +53,17 @@ namespace TA.PixelRender
                 { input=externalRadiance; warnedSize=false; }
                 else if(!warnedSize) { Debug.LogWarning("External GI radiance must match information buffer dimensions; using pipeline radiance instead.",this); warnedSize=true; }
             }
-            Matrix4x4 projection=GL.GetGPUProjectionMatrix(camera.projectionMatrix,true);
             material.SetTexture("_AlbedoBuffer",surface.Albedo); material.SetTexture("_NormalBuffer",surface.WorldNormal);
             material.SetTexture("_DepthBuffer",surface.LinearDepth); material.SetTexture("_Radiance",input);
             material.SetTexture("_RawGI",RawGI); material.SetTexture("_FilteredGI",IndirectDiffuse);
-            material.SetMatrix("_Projection",projection); material.SetMatrix("_InverseProjection",projection.inverse);
-            material.SetMatrix("_WorldToView",camera.worldToCameraMatrix);
+            material.SetMatrix("_Projection",surface.Frame.GPUProjection); material.SetMatrix("_InverseProjection",surface.Frame.InverseGPUProjection);
+            material.SetMatrix("_WorldToView",surface.Frame.View);
             material.SetVector("_InformationSize",new Vector4(surface.Albedo.width,surface.Albedo.height,1f/surface.Albedo.width,1f/surface.Albedo.height));
             material.SetVector("_GIStep",new Vector4(1f/w,1f/h,0,0));
             material.SetInt("_RayCount",Mathf.Clamp(rayCount,4,64)); material.SetInt("_RaySteps",Mathf.Clamp(raySteps,8,96));
+            material.SetInt("_RefinementSteps",Mathf.Clamp(refinementSteps,0,8));
+            material.SetVector("_GITextureSize",new Vector4(w,h,1f/w,1f/h));
+            material.SetFloat("_GIUpsampleSigma",Mathf.Max(.001f,reconstructionDepthSigma));
             material.SetFloat("_Radius",Mathf.Max(0.1f,radius)); material.SetFloat("_Thickness",Mathf.Max(0.001f,thickness));
             material.SetFloat("_Bias",Mathf.Max(0.001f,normalBias)); material.SetFloat("_FilterSigma",Mathf.Max(0.01f,filterDepthSigma));
             material.SetFloat("_View",(int)view);
@@ -67,8 +71,10 @@ namespace TA.PixelRender
             if(spatialDenoise) cmd.Blit(RawGI,IndirectDiffuse,material,1);
             else cmd.Blit(RawGI,IndirectDiffuse);
             // GI debug presentation replaces the output, never feeds back into radiance.
-            if(present) cmd.Blit(IndirectDiffuse,surface.Output,material,2);
+            if(present) Present(cmd,surface);
         }
+        public void Present(CommandBuffer cmd,PixelCamera surface)
+        {if(material&&IndirectDiffuse)cmd.Blit(IndirectDiffuse,surface.Output,material,2);}
         void Release()
         {
             foreach(var rt in new[]{RawGI,IndirectDiffuse}) if(rt) { rt.Release(); Dispose(rt); }

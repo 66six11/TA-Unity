@@ -28,7 +28,9 @@ Shader "TA/PixelRender/Toon"
             float _Cutoff;
             float _Steps;
             CBUFFER_END
-            float4x4 _PixelCaptureVP, _PixelCaptureView;
+            float4x4 _PixelCaptureVP, _PixelCaptureView, _PixelObjectSnap;
+            float4x4 _PixelRigidDelta, _PixelRigidNormal;
+            float _PixelSurfaceId;
             float _PixelCaptureLayer;
             struct Input { float4 positionOS:POSITION; float3 normalOS:NORMAL; };
             struct Surface { float4 positionCS:SV_POSITION; float3 normalWS:TEXCOORD0; float eyeDepth:TEXCOORD1; };
@@ -36,9 +38,9 @@ Shader "TA/PixelRender/Toon"
             Surface SurfaceVert(Input v)
             {
                 Surface o;
-                float3 world=TransformObjectToWorld(v.positionOS.xyz);
+                float3 world=mul(_PixelObjectSnap,mul(_PixelRigidDelta,float4(TransformObjectToWorld(v.positionOS.xyz),1))).xyz;
                 o.positionCS=mul(_PixelCaptureVP,float4(world,1));
-                o.normalWS=TransformObjectToWorldNormal(v.normalOS);
+                o.normalWS=mul((float3x3)_PixelRigidNormal,TransformObjectToWorldNormal(v.normalOS));
                 o.eyeDepth=-mul(_PixelCaptureView,float4(world,1)).z;
                 return o;
             }
@@ -47,7 +49,7 @@ Shader "TA/PixelRender/Toon"
                 Buffers o;
                 o.albedo=float4(_BaseColor.rgb,1);
                 o.normal=float4(normalize(i.normalWS),1);
-                o.depth=float4(i.eyeDepth,_PixelCaptureLayer,0,1);
+                o.depth=float4(i.eyeDepth,_PixelCaptureLayer,_PixelSurfaceId,1);
                 o.radiance=float4(_EmissionColor.rgb,1);
                 return o;
             }

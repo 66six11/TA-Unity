@@ -12,10 +12,12 @@ Shader "Hidden/TA/PixelBufferPreview"
             #include "UnityCG.cginc"
             sampler2D _AlbedoBuffer, _NormalBuffer, _DepthBuffer;
             float _BufferView;
-            float4 _DepthRange, _Background, _InformationSize;
+            float4 _DepthRange, _Background, _InformationSize, _OutputSize;
+            int _SamplingScale;
+            #include "PixelSampling.hlsl"
             float4 frag(v2f_img i):SV_Target
             {
-                float2 uv=(floor(i.uv*_InformationSize.xy+0.0001)+0.5)*_InformationSize.zw;
+                float2 uv=PixelBlockCenterUV(i.uv,_OutputSize.xy,_InformationSize.zw,_SamplingScale);
                 float4 albedo=tex2D(_AlbedoBuffer,uv);
                 float3 color=_Background.rgb;
                 if(albedo.a>0.5)

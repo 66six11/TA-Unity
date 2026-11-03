@@ -8,12 +8,16 @@ Shader "Hidden/TA/PixelToonLighting"
         #include "UnityCG.cginc"
         sampler2D _AlbedoBuffer,_NormalBuffer,_DepthBuffer,_Emission,_DirectRadiance,_GI,_Connectivity,_AAConnectivity;
         float4 _InformationSize,_PixelStep,_Ambient,_Background,_OutlineTint;
+        float4 _GITextureSize;
+        float _GIUpsampleSigma;
+        #include "PixelGIUpsample.hlsl"
         float4x4 _InverseProjection,_ViewToWorld,_WorldToView;
         float4 _OutputSize;
         float _AAThreshold,_AAStrength,_ConnectivityTolerance;
         float4 _LightPositions[16],_LightColors[16],_LightDirections[16],_LightSpots[16];
         float4 _LightMasks[16];
-        int _LightCount,_Bands,_View;
+        int _LightCount,_Bands,_View,_SamplingScale;
+        #include "PixelSampling.hlsl"
         float _GIIntensity,_Exposure,_ToneMapping,_Outline,_SolidColor;
         float2 SampleUV(float2 uv) { return (floor(uv*_InformationSize.xy+.0001)+.5)*_InformationSize.zw; }
         float3 WorldPosition(float2 uv,float depth)
@@ -84,11 +88,11 @@ Shader "Hidden/TA/PixelToonLighting"
             #pragma fragment frag
             float3 Shade(float2 uv)
             {
-                float2 sample=SampleUV(uv);
+                float2 sample=PixelBlockCenterUV(uv,_OutputSize.xy,_InformationSize.zw,_SamplingScale);
                 float4 albedo=tex2D(_AlbedoBuffer,sample);
                 if(albedo.a<.5) return _View==0 || _View==1 ? _Background.rgb : 0;
                 float3 direct=tex2D(_DirectRadiance,sample).rgb;
-                float3 indirect=tex2D(_GI,uv).rgb*_GIIntensity;
+                float3 indirect=PixelGIReconstruct(_GI,uv,_GITextureSize,_GIUpsampleSigma)*_GIIntensity;
                 if(_View==2) return Display(indirect);
                 if(_View==3) return Display(direct);
                 return Display(direct+(_View==0 ? indirect+albedo.rgb*_Ambient.rgb : 0));
@@ -106,7 +110,7 @@ Shader "Hidden/TA/PixelToonLighting"
                         {
                             float2 dir=k==0 ? float2(1,0) : k==1 ? float2(-1,0) : k==2 ? float2(0,1) : float2(0,-1);
                             float2 uv=i.uv+dir*_PixelStep.xy;
-                            if(tex2D(_AlbedoBuffer,SampleUV(uv)).a>.5)
+                            if(tex2D(_AlbedoBuffer,PixelBlockCenterUV(uv,_OutputSize.xy,_InformationSize.zw,_SamplingScale)).a>.5)
                             { ink+=_SolidColor>.5 ? _OutlineTint.rgb : Shade(uv)*_OutlineTint.rgb; weight++; }
                         }
                     }
@@ -132,25 +136,24 @@ Shader "Hidden/TA/PixelToonLighting"
             }
             float4 frag(v2f_img input):SV_Target
             {
-                float2 centerUV=SampleUV(input.uv);
+                float2 centerUV=PixelBlockCenterUV(input.uv,_OutputSize.xy,_InformationSize.zw,_SamplingScale);
                 float4 center=tex2Dlod(_DepthBuffer,float4(centerUV,0,0));
                 if(center.a<.5) return 0;
                 float3 centerP=WorldPosition(centerUV,center.r),centerN=tex2Dlod(_NormalBuffer,float4(centerUV,0,0)).xyz;
-                int2 size=(int2)clamp(ceil(_InformationSize.xy/_OutputSize.xy),1,8);
+                int2 size=int2(_SamplingScale,_SamplingScale);
                 int count=size.x*size.y;
                 float4 depths[64]; float3 points[64],normals[64]; int connected[64];
-                float2 pixel=floor(input.uv*_OutputSize.xy);
-                int seed=0;float nearest=1e10;
+                float2 blockStart=PixelBlockStart(input.uv,_OutputSize.xy,_SamplingScale);
+                int halfScale=_SamplingScale/2;
+                int seed=halfScale*_SamplingScale+halfScale;
                 [loop] for(int k=0;k<count;k++)
                 {
                     int2 cell=int2(k%size.x,k/size.x);
-                    float2 uv=SampleUV((pixel+(cell+.5)/size)*_OutputSize.zw);
+                    float2 uv=(blockStart+cell+.5)*_InformationSize.zw;
                     depths[k]=tex2Dlod(_DepthBuffer,float4(uv,0,0));
                     points[k]=WorldPosition(uv,depths[k].r);
                     normals[k]=tex2Dlod(_NormalBuffer,float4(uv,0,0)).xyz;
                     connected[k]=0;
-                    float distance=dot(uv-centerUV,uv-centerUV);
-                    if(distance<nearest) { nearest=distance;seed=k; }
                 }
                 connected[seed]=Linked(center,depths[seed],centerP,points[seed],centerN,normals[seed]) ? 1 : 0;
                 [loop] for(int iteration=0;iteration<count;iteration++)

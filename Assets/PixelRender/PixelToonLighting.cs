@@ -73,15 +73,17 @@ namespace TA.PixelRender
             material.SetTexture("_AlbedoBuffer",surface.Albedo); material.SetTexture("_NormalBuffer",surface.WorldNormal);
             material.SetTexture("_DepthBuffer",surface.LinearDepth); material.SetTexture("_Emission",surface.Radiance);
             material.SetVector("_InformationSize",new Vector4(surface.Albedo.width,surface.Albedo.height,1f/surface.Albedo.width,1f/surface.Albedo.height));
-            material.SetMatrix("_InverseProjection",GL.GetGPUProjectionMatrix(camera.projectionMatrix,true).inverse);
-            material.SetMatrix("_ViewToWorld",camera.cameraToWorldMatrix);
-            material.SetMatrix("_WorldToView",camera.worldToCameraMatrix);
+            material.SetMatrix("_InverseProjection",surface.Frame.InverseGPUProjection);
+            material.SetMatrix("_ViewToWorld",surface.Frame.InverseView);
+            material.SetMatrix("_WorldToView",surface.Frame.View);
             material.SetVector("_OutputSize",new Vector4(surface.Output.width,surface.Output.height,1f/surface.Output.width,1f/surface.Output.height));
+            material.SetInt("_SamplingScale",surface.InformationScale);
             material.SetFloat("_AAThreshold",Mathf.Clamp01(aaThreshold));
-            material.SetFloat("_AAStrength",connectivityAA ? Mathf.Clamp01(aaStrength) : 0);
+            bool useAA=connectivityAA;
+            material.SetFloat("_AAStrength",useAA ? Mathf.Clamp01(aaStrength) : 0);
             material.SetFloat("_ConnectivityTolerance",Mathf.Max(.001f,surface.connectivityThreshold));
             material.SetTexture("_AAConnectivity",AAConnectivity);
-            if(connectivityAA && aaStrength>0) cmd.Blit(surface.LinearDepth,AAConnectivity,material,2);
+            if(useAA && aaStrength>0) cmd.Blit(surface.LinearDepth,AAConnectivity,material,2);
             else { cmd.SetRenderTarget(AAConnectivity); cmd.ClearRenderTarget(false,true,Color.white); }
             cmd.Blit(surface.Albedo,DirectRadiance,material,0);
             return true;
@@ -89,6 +91,9 @@ namespace TA.PixelRender
         public void RecordComposite(CommandBuffer cmd,PixelCamera surface,Camera camera,Texture gi)
         {
             material.SetTexture("_DirectRadiance",DirectRadiance); material.SetTexture("_GI",gi ? gi : Texture2D.blackTexture);
+            material.SetVector("_GITextureSize",gi ? new Vector4(gi.width,gi.height,1f/gi.width,1f/gi.height) : Vector4.one);
+            var giSettings=GetComponent<PixelScreenSpaceGI>();
+            material.SetFloat("_GIUpsampleSigma",giSettings ? Mathf.Max(.001f,giSettings.reconstructionDepthSigma) : .15f);
             material.SetTexture("_Connectivity",surface.Connectivity);
             material.SetVector("_PixelStep",new Vector4(1f/surface.Output.width,1f/surface.Output.height,0,0));
             material.SetColor("_Ambient",ambientColor.linear*ambientIntensity); material.SetColor("_Background",camera.backgroundColor.linear);

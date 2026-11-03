@@ -1,0 +1,40 @@
+#pragma kernel Clear
+#pragma kernel Compare
+#pragma kernel Accumulate
+RWStructuredBuffer<uint> _Activity;
+Texture2D<float4> _BeforeAlbedo,_BeforeNormal,_BeforeDepth;
+Texture2D<float4> _AfterAlbedo,_AfterNormal,_AfterDepth;
+int _Count,_Index;
+int2 _Size;
+float _DepthThreshold,_NormalCosine,_ColorThreshold;
+Texture2D<float4> _SampleAlbedo,_SampleNormal,_SampleDepth,_SampleEmission;
+RWTexture2D<float4> _CacheAlbedo,_CacheNormal,_CacheDepth,_CacheEmission;
+float _Phase;
+[numthreads(64,1,1)]
+void Clear(uint3 id:SV_DispatchThreadID)
+{if(id.x<(uint)_Count)_Activity[id.x]=0;}
+[numthreads(8,8,1)]
+void Compare(uint3 id:SV_DispatchThreadID)
+{
+    if(any(id.xy>=(uint2)_Size))return;
+    float4 a=_BeforeDepth[id.xy],b=_AfterDepth[id.xy];
+    bool ca=a.a>.5,cb=b.a>.5,changed=ca!=cb;
+    if(ca&&cb)
+    {
+        float3 na=normalize(_BeforeNormal[id.xy].xyz),nb=normalize(_AfterNormal[id.xy].xyz);
+        float3 color=abs(_BeforeAlbedo[id.xy].rgb-_AfterAlbedo[id.xy].rgb);
+        changed=abs(a.b-b.b)>.25||abs(a.r-b.r)>_DepthThreshold||dot(na,nb)<_NormalCosine||max(color.x,max(color.y,color.z))>_ColorThreshold;
+    }
+    if(changed)InterlockedOr(_Activity[_Index],1);
+}
+[numthreads(8,8,1)]
+void Accumulate(uint3 id:SV_DispatchThreadID)
+{
+    if(any(id.xy>=(uint2)_Size)||_Activity[_Index]==0)return;
+    float4 sample=_SampleDepth[id.xy];if(sample.a<.5)return;
+    float4 old=_CacheDepth[id.xy],emission=_CacheEmission[id.xy];
+    // Newer sampled pose wins. At the same time, use the physically nearest visible surface.
+    if(old.a>.5&&(_Phase<emission.a||(_Phase==emission.a&&sample.r>=old.r)))return;
+    _CacheAlbedo[id.xy]=_SampleAlbedo[id.xy];_CacheNormal[id.xy]=_SampleNormal[id.xy];
+    _CacheDepth[id.xy]=sample;_CacheEmission[id.xy]=float4(_SampleEmission[id.xy].rgb,_Phase);
+}

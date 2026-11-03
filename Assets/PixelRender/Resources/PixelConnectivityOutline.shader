@@ -9,10 +9,12 @@ Shader "Hidden/TA/PixelConnectivityOutline"
         HLSLINCLUDE
         #include "UnityCG.cginc"
         sampler2D _AlbedoBuffer,_NormalBuffer,_DepthBuffer,_Connectivity;
-        float4 _InformationSize,_PixelStep,_Background,_OutlineTint;
+        float4 _InformationSize,_PixelStep,_Background,_OutlineTint,_OutputSize;
         float4x4 _CaptureInverseProjection,_CaptureWorldToView;
         float _Threshold,_Enabled,_SolidColor,_View;
-        int _ConnectivitySteps;
+        int _ConnectivitySteps,_SamplingScale;
+        #include "PixelSampling.hlsl"
+        float2 BlockCenter(float2 uv) { return PixelBlockCenterUV(uv,_OutputSize.xy,_InformationSize.zw,_SamplingScale); }
         float2 Direction(int k)
         {
             return k==0 ? float2(1,0) : k==1 ? float2(-1,0) : k==2 ? float2(0,1) : float2(0,-1);
@@ -84,7 +86,8 @@ Shader "Hidden/TA/PixelConnectivityOutline"
             float4 frag(v2f_img i):SV_Target
             {
                 float4 result=0;
-                [unroll] for(int k=0;k<4;k++) result[k]=Connection(i.uv,i.uv+Direction(k)*_PixelStep.xy);
+                float2 center=BlockCenter(i.uv);
+                [unroll] for(int k=0;k<4;k++) result[k]=Connection(center,center+Direction(k)*_PixelStep.xy);
                 return result;
             }
             ENDHLSL
@@ -106,7 +109,7 @@ Shader "Hidden/TA/PixelConnectivityOutline"
                     connectedCount+=(bits&1)!=0 ? 1 : 0;
                     if((bits&1)==0 && (bits&2)==0)
                     {
-                        float2 uv=SampleUV(i.uv+Direction(k)*_PixelStep.xy);
+                        float2 uv=BlockCenter(i.uv+Direction(k)*_PixelStep.xy);
                         float4 owner=tex2D(_AlbedoBuffer,uv);
                         if(owner.a>0.5)
                         {
@@ -117,7 +120,7 @@ Shader "Hidden/TA/PixelConnectivityOutline"
                 }
                 if(_View>4.5 && _View<5.5) { float m=weight>0 ? 1 : 0; return float4(m.xxx,1); }
                 if(_View>5.5) return float4(connectedCount/4,weight/4,0,1);
-                float4 base=tex2D(_AlbedoBuffer,SampleUV(i.uv));
+                float4 base=tex2D(_AlbedoBuffer,BlockCenter(i.uv));
                 float3 color=base.a>0.5 ? base.rgb : _Background.rgb;
                 if(weight>0 && _Enabled>0.5) color=ink/weight;
                 return float4(color,1);

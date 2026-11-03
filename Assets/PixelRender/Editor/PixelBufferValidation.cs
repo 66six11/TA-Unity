@@ -43,7 +43,7 @@ namespace TA.PixelRender.Editor
                     finally { UnityEngine.Object.DestroyImmediate(material); }
                     if(ShaderUtil.ShaderHasError(shader)) throw new Exception("Shader compilation failed: "+name);
                 }
-                pixel.informationHeight=360; pixel.verticalResolution=180;
+                pixel.informationScale=2; pixel.verticalResolution=180;
                 pixel.RenderNow();
                 var albedo=Read(pixel.Albedo); var normals=Read(pixel.WorldNormal); var depths=Read(pixel.LinearDepth);
                 int covered=0; float min=float.MaxValue,max=0;
@@ -76,7 +76,7 @@ namespace TA.PixelRender.Editor
                 // Raw data remains linear / signed; EXR is intended for downstream processing.
                 WriteExr(pixel.Albedo,"Albedo"); WriteExr(pixel.WorldNormal,"WorldNormal"); WriteExr(pixel.LinearDepth,"LinearDepth");
                 var old=pixel.Albedo;
-                pixel.informationHeight=180; pixel.verticalResolution=90; pixel.RenderNow();
+                pixel.informationScale=2; pixel.verticalResolution=90; pixel.RenderNow();
                 Require(pixel.Albedo.width==320 && pixel.Output.width==160 && pixel.Connectivity.width==160,"Resize dimensions incorrect");
                 Require(!old || !old.IsCreated(),"Old render target leaked");
                 pixel.enabled=false;
@@ -134,6 +134,7 @@ namespace TA.PixelRender.Editor
                 material.SetTexture("_DepthBuffer",depth); material.SetTexture("_NormalBuffer",normal); material.SetTexture("_AlbedoBuffer",albedo); material.SetTexture("_Connectivity",rt);
                 material.SetVector("_InformationSize",new Vector4(size,size,1f/size,1f/size));
                 material.SetVector("_PixelStep",new Vector4(1f/size,1f/size,0,0)); material.SetInt("_ConnectivitySteps",1);
+                material.SetVector("_OutputSize",new Vector4(size,size,1f/size,1f/size)); material.SetInt("_SamplingScale",1);
                 material.SetMatrix("_CaptureInverseProjection",GL.GetGPUProjectionMatrix(Matrix4x4.Ortho(-4,4,-4,4,0.1f,30),true).inverse);
                 material.SetMatrix("_CaptureWorldToView",Matrix4x4.identity); material.SetFloat("_Threshold",0.05f);
                 Graphics.Blit(depth,rt,material,0);

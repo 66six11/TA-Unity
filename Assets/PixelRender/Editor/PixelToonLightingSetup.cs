@@ -103,7 +103,7 @@ namespace TA.PixelRender.Editor
             spot.transform.rotation=Quaternion.LookRotation(Vector3.up); pixel.RenderNow();
             Require(toward>.1f && Difference(unlit,PixelGIDemo.Read(lighting.DirectRadiance))<.001f,"Spot cone test failed");
             UnityEngine.Object.DestroyImmediate(spotObject);
-            pixel.informationHeight=180; pixel.RenderNow(); Require(lighting.DirectRadiance.height==180,"Lighting resize failed");
+            pixel.informationScale=1; pixel.RenderNow(); Require(lighting.DirectRadiance.height==pixel.Output.height,"Lighting resize failed");
             lighting.enabled=false; Require(!lighting.DirectRadiance,"Lighting target leaked on disable");
             lighting.enabled=true; pixel.RenderNow(); Require(lighting.DirectRadiance,"Lighting re-enable failed");
             log.AppendLine("PASS: toon shader compiled; zero lights = emission; directional and point lights affect direct radiance; spot cone reverses correctly; culling mask respected.");

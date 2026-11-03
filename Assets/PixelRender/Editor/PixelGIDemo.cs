@@ -53,7 +53,7 @@ namespace TA.PixelRender.Editor
                 camera.clearFlags=CameraClearFlags.SolidColor; camera.backgroundColor=Color.black; camera.allowHDR=false; camera.allowMSAA=false;
                 camera.cullingMask=1<<29;
                 var pixel=camera.gameObject.AddComponent<PixelCamera>(); pixel.outlineEnabled=false;
-                pixel.informationHeight=360; pixel.verticalResolution=180;
+                pixel.informationScale=2; pixel.verticalResolution=180;
                 var gi=camera.gameObject.AddComponent<PixelScreenSpaceGI>(); gi.giHeight=90; gi.rayCount=32; gi.raySteps=64;
                 gi.view=PixelScreenSpaceGI.GIView.GIOnly;
                 EditorSceneManager.SaveScene(scene,ScenePath);
