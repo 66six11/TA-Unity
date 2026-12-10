@@ -26,7 +26,7 @@ Kuwahara 和色块归并实验已移除，当前优先改进 GI 命中、几何�
             320×180 GI-only 展示 → Point 放大
 ```
 
-- `PixelCamera.Radiance`：新增第四张 MRT，RGBAHalf，RGB 来自材质 `_EmissionColor`，不依赖灯光。捕获路径要求至少四个 MRT。
+- `PixelCamera.Radiance`：新增第四张 MRT，RGBAHalf，RGB 来自材质 `_EmissionColor`，不依赖灯光。现有捕获路径使用五个 MRT，第五个保存烘焙间接漫反射。
 - `externalRadiance`：可选线性 HDR 出射辐射颜色纹理，替换自发光输入。尺寸、相机、投影、UV 朝向必须与信息缓冲一致；尺寸不匹配时警告并退回自发光。不要输入基本色、已描边、色调映射或 GI 合成后的图。
 - `RawGI`：RGBAHalf，RGB 为单次反弹的间接漫反射结果，已经乘接收表面的基本色；A 为几何命中比例。
 - `IndirectDiffuse`：RGBAHalf，空间降噪后的结果。将来与直接光合成时不要重复乘接收端基本色。

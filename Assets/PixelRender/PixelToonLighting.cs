@@ -6,21 +6,23 @@ namespace TA.PixelRender
     [ExecuteAlways, RequireComponent(typeof(PixelCamera))]
     public sealed class PixelToonLighting : MonoBehaviour
     {
-        public enum LightingView { Composite, DirectOnly, GIOnly, SourceRadiance, Off }
+        public enum LightingView { Composite, DirectOnly, GIOnly, SourceRadiance, Off, EnvironmentOnly }
         public LightingView view=LightingView.Composite;
         [Range(2,6)] public int lightBands=3;
+        [Header("Environment reflection")]
+        [Tooltip("Linear HDR cubemap with specular-convolved mipmaps.")]
+        public Cubemap environmentReflection;
+        [Min(0)] public float environmentIntensity=1;
         [Header("Connectivity artistic AA")]
         public bool connectivityAA=true;
         [Range(0,1)] public float aaThreshold=.875f;
         [Range(0,1)] public float aaStrength=1;
         public RenderTexture AAConnectivity { get; private set; }
-        [ColorUsage(false,true)] public Color ambientColor=new Color(.12f,.16f,.23f);
-        [Min(0)] public float ambientIntensity=.5f;
         [Min(0)] public float directIntensity=1;
         [Min(0)] public float giIntensity=1;
         [Min(.01f)] public float exposure=1;
-        [Tooltip("Compress HDR for display only. GI always uses unclamped linear radiance.")]
-        public bool toneMapping=true;
+        [Tooltip("Optional Reinhard mapping baked into the pixel output. Leave off when the display Volume applies tonemapping after Bloom.")]
+        public bool toneMapping;
         public RenderTexture DirectRadiance { get; private set; }
         public int CapturedLightCount { get; private set; }
         public int OmittedLightCount { get; private set; }
@@ -49,12 +51,22 @@ namespace TA.PixelRender
                 AAConnectivity.Create();
             }
             CapturedLightCount=OmittedLightCount=0;
+            int mainLightIndex=-1;
+            float mainLightIntensity=0;
+            Light sun=RenderSettings.sun;
             foreach(var root in gameObject.scene.GetRootGameObjects()) foreach(var light in root.GetComponentsInChildren<Light>())
             {
-                if(!light.isActiveAndEnabled || light.intensity<=0 || (light.cullingMask & surface.captureLayers.value)==0 ||
+                if(!light.isActiveAndEnabled || light.intensity<=0 ||
+                    (light.bakingOutput.isBaked && light.bakingOutput.lightmapBakeType==LightmapBakeType.Baked) || (light.cullingMask & surface.captureLayers.value)==0 ||
                     (light.type!=LightType.Directional && light.type!=LightType.Point && light.type!=LightType.Spot)) continue;
                 if(CapturedLightCount==MaxLights) { OmittedLightCount++; continue; }
                 int j=CapturedLightCount++;
+                if(light.type==LightType.Directional &&
+                    (light==sun || light.intensity>mainLightIntensity))
+                {
+                    mainLightIndex=j;
+                    mainLightIntensity=light==sun ? float.PositiveInfinity : light.intensity;
+                }
                 var p=light.transform.position; var d=-light.transform.forward;
                 positions[j]=new Vector4(p.x,p.y,p.z,light.type==LightType.Directional ? 0 : 1);
                 directions[j]=new Vector4(d.x,d.y,d.z,1/Mathf.Max(light.range*light.range,.0001f));
@@ -68,6 +80,7 @@ namespace TA.PixelRender
                 spots[j]=new Vector4(outer,1/Mathf.Max(inner-outer,.0001f),light.type==LightType.Spot ? 1 : 0,0);
             }
             material.SetInt("_LightCount",CapturedLightCount); material.SetInt("_Bands",Mathf.Clamp(lightBands,2,6));
+            material.SetInt("_MainLightIndex",mainLightIndex);
             material.SetVectorArray("_LightPositions",positions); material.SetVectorArray("_LightColors",colors);
             material.SetVectorArray("_LightDirections",directions); material.SetVectorArray("_LightSpots",spots); material.SetVectorArray("_LightMasks",masks);
             material.SetTexture("_AlbedoBuffer",surface.Albedo); material.SetTexture("_NormalBuffer",surface.WorldNormal);
@@ -88,15 +101,25 @@ namespace TA.PixelRender
             cmd.Blit(surface.Albedo,DirectRadiance,material,0);
             return true;
         }
-        public void RecordComposite(CommandBuffer cmd,PixelCamera surface,Camera camera,Texture gi)
+        internal void BindTransparentLights(CommandBuffer cmd)
         {
-            material.SetTexture("_DirectRadiance",DirectRadiance); material.SetTexture("_GI",gi ? gi : Texture2D.blackTexture);
-            material.SetVector("_GITextureSize",gi ? new Vector4(gi.width,gi.height,1f/gi.width,1f/gi.height) : Vector4.one);
-            var giSettings=GetComponent<PixelScreenSpaceGI>();
-            material.SetFloat("_GIUpsampleSigma",giSettings ? Mathf.Max(.001f,giSettings.reconstructionDepthSigma) : .15f);
+            cmd.SetGlobalInt("_LightCount",CapturedLightCount);
+            cmd.SetGlobalVectorArray("_LightPositions",positions);
+            cmd.SetGlobalVectorArray("_LightColors",colors);
+            cmd.SetGlobalVectorArray("_LightDirections",directions);
+            cmd.SetGlobalVectorArray("_LightSpots",spots);
+            cmd.SetGlobalVectorArray("_LightMasks",masks);
+        }
+        public void RecordComposite(CommandBuffer cmd,PixelCamera surface,Camera camera)
+        {
+            material.SetTexture("_EnvironmentReflection",environmentReflection);
+            material.SetFloat("_EnvironmentIntensity",environmentReflection ? Mathf.Max(0,environmentIntensity) : 0);
+            material.SetFloat("_EnvironmentMaxMip",environmentReflection ? environmentReflection.mipmapCount-1 : 0);
+            material.SetTexture("_DirectRadiance",DirectRadiance);
+            material.SetTexture("_BakedGI",surface.BakedGI);
             material.SetTexture("_Connectivity",surface.Connectivity);
             material.SetVector("_PixelStep",new Vector4(1f/surface.Output.width,1f/surface.Output.height,0,0));
-            material.SetColor("_Ambient",ambientColor.linear*ambientIntensity); material.SetColor("_Background",camera.backgroundColor.linear);
+            material.SetColor("_Background",camera.backgroundColor.linear);
             material.SetColor("_OutlineTint",surface.outlineTint.linear);
             material.SetFloat("_SolidColor",surface.solidOutlineColor ? 1 : 0);
             material.SetFloat("_Outline",surface.outlineEnabled ? 1 : 0);

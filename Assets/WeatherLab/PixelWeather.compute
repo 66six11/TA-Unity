@@ -1,0 +1,116 @@
+#pragma kernel Seed
+#pragma kernel Advect
+#pragma kernel Divergence
+#pragma kernel Jacobi
+#pragma kernel Project
+#pragma kernel Coverage
+#pragma kernel View
+#pragma kernel Drift
+#define View ContinuousView
+#include "WeatherLab.compute"
+#undef View
+
+int ShadingMode, ShapeSeed, FracturedLight, Wispy;
+Texture2D<float> Tracer;
+SamplerState sampler_Tracer;
+int DriftStep, FlowDebris;
+
+[numthreads(8,8,1)] void Drift(uint2 id:SV_DispatchThreadID)
+{
+    float2 pos=(id+.5)/512.;
+    float4 flow=State.SampleLevel(sampler_State,pos,0);
+    float4 east=State.SampleLevel(sampler_State,pos+float2(1./128,0),0)-flow;
+    float4 north=State.SampleLevel(sampler_State,pos+float2(0,1./128),0)-flow;
+    float edge=saturate(length(float2(east.z,north.z))*23);
+    float shear=saturate(length(float2(east.x-north.y,east.y+north.x))*17);
+    float chance=edge*(.3+.7*shear);
+    float pulse=step(.991,hash(float3(id,DriftStep+ShapeSeed*37)));
+    float old=DriftStep==0?0:Tracer.SampleLevel(sampler_Tracer,pos-flow.xy/128.,0);
+    Scalar[id]=max(old*.91,pulse*chance);
+}
+
+float waistBreak(float3 pos,float shade)
+{
+    float2 radial=pos.xz-float2(.55,.53);
+    float zone=(1-smoothstep(.085,.13,length(radial)))*smoothstep(.018,.04,pos.y)*(1-smoothstep(.085,.103,pos.y));
+    float boundary=1-smoothstep(.12,.34,abs(shade-.18));
+    if(zone*boundary==0)return 0;
+    float turns=atan2(radial.y,radial.x)/6.283185;
+    float2 uv=float2(turns*9-Clock*.24,pos.y*88-turns*3+Clock*.08);
+    float2 tile=floor(uv);
+    float seed=hash(float3(frac(tile.x/9)*9,tile.y+floor(tile.x/9)*3,ShapeSeed));
+    float2 local=frac(uv)-float2(.50,.45+.16*(seed-.5));
+    float wedge=saturate(1-abs(local.y-local.x*.17)/max(.005,.16-.34*local.x));
+    float chip=saturate(1-abs(local.y-local.x*.17-.23)/max(.005,.12-.30*local.x));
+    return zone*boundary*(chip-wedge)*.60;
+}
+
+float body(float3 pos,float detail)
+{
+    float moisture=State.SampleLevel(sampler_State,pos.xz,0).z;
+    float2 axis=float2(cos(Heading),sin(Heading));
+    float2 radial=pos.xz-float2(.55,.53);
+    float lift=exp(-dot(radial,radial)*200);
+    float twist=.45*sin(Clock*.43+pos.y*15)*lift;
+    float2 moved=pos.xz-axis*Clock*.012+float2(-radial.y,radial.x)*twist;
+    float3 coord=float3(moved.x*20,pos.y*23-Clock*.045,moved.y*20)+ShapeSeed*3.13;
+    float lobes=noise(coord)+detail*.18*(noise(coord*2.4)-.5);
+    float center=.026+.033*lift;
+    float vertical=(pos.y-center)/(.021+.051*lift);
+    float cloud=moisture*.85+lobes*.81-.76-.49*vertical*vertical;
+    if(Wispy){
+        float2 crosswind=float2(-axis.y,axis.x);
+        float2 warped=moved+float2(-radial.y,radial.x)*lift*1.25;
+        float along=dot(warped,axis),across=dot(warped,crosswind);
+        float broad=noise(coord);
+        float3 sheet=float3(along*12,across*35+(broad-.5)*1.8,pos.y*66-Clock*.045)+ShapeSeed*3.13;
+        float fold=noise(sheet)-.5;
+        float core=moisture*.85+broad*.81-.76-.49*vertical*vertical;
+        float margin=1-smoothstep(.08,.34,core);
+        cloud=core+margin*(fold*.57-.045+detail*.10*(noise(sheet*1.9)-.5));
+        float trace=Tracer.SampleLevel(sampler_Tracer,pos.xz,0);
+        float shell=1-smoothstep(.025,.14,abs(cloud));
+        if(FlowDebris)cloud+=min(.14,trace*.95)*shell*detail;
+    }
+    float2 spread=radial-axis*.046;
+    float2 capUV=float2(dot(spread,axis)*8,dot(spread,float2(-axis.y,axis.x))*18);
+    float capHeight=(pos.y-.097)/.015;
+    float cap=.75-dot(capUV,capUV)-capHeight*capHeight+(lobes-.5)*.9+(moisture-.5)*.6;
+    return max(cloud,cap);
+}
+
+[numthreads(8,8,1)] void View(uint2 id:SV_DispatchThreadID)
+{
+    if(MapMode){ContinuousView(id);return;}
+    uint width,height;Result.GetDimensions(width,height);if(id.x>=width||id.y>=height)return;
+    float2 screen=((id+.5)/float2(width,height)-.5)*float2(Aspect,1);
+    float sn=sin(Pitch),cs=cos(Pitch);
+    float3 origin=float3(.5,.055,.5)+float3(0,sn,-cs)*(.75/Zoom);
+    float3 ray=normalize(float3(.76*screen.x,-sn+.76*screen.y*cs,cs+.76*screen.y*sn));
+    float nearT=max(0.,(.15-origin.y)/ray.y),farT=-origin.y/ray.y;
+    float stride=(farT-nearT)/56;
+    float3 color=float3(.038,.11,.16);
+    [loop] for(int layer=0;layer<56;layer++){
+        float distance=nearT+(layer+.5)*stride;
+        float3 pos=origin+ray*distance;
+        if(any(pos.xz<0)||any(pos.xz>1))continue;
+        float detail=1-smoothstep(.0015,.006,.76*distance/height);
+        if(body(pos,detail)<0)continue;
+        float lo=distance-stride,hi=distance;
+        [unroll] for(int refine=0;refine<3;refine++){
+            float mid=(lo+hi)*.5;
+            if(body(origin+ray*mid,detail)>0)hi=mid;else lo=mid;
+        }
+        pos=origin+ray*hi;
+        float3 sun=normalize(float3(-.82,.60,.38));
+        float facing=(body(pos,0)-body(pos+sun*.009,0))/.33;
+        float shade=facing-saturate(body(pos+sun*.03,0)*3)*.7;
+        if(FracturedLight && ShadingMode!=0)shade+=waistBreak(pos,shade);
+        float3 deep=float3(.13,.14,.31),side=float3(.36,.32,.52);
+        float3 main=float3(.68,.76,.84),rim=float3(.99,.90,.73);
+        color=ShadingMode==0?main:ShadingMode==1?(shade>.18?main:side):
+            (shade<-.16?deep:shade<.18?side:shade<.77?main:rim);
+        break;
+    }
+    Result[id]=float4(color,1);
+}

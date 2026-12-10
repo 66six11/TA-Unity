@@ -1,0 +1,222 @@
+#pragma kernel Seed
+#pragma kernel Advect
+#pragma kernel Divergence
+#pragma kernel Jacobi
+#pragma kernel Project
+#pragma kernel Coverage
+#pragma kernel View
+#pragma kernel Drift
+#define View WorldView
+#define Seed WorldSeed
+#define Advect WorldAdvect
+#include "WeatherLab.compute"
+#undef View
+#undef Advect
+#undef Seed
+
+Texture2D<float> Tracer;
+SamplerState sampler_Tracer;
+int DriftStep,ShapeSeed;
+static const float2 center=float2(.55,.53);
+static const float extent=.39;
+#ifdef REGIONAL_SKY
+float StormScale,Influence,StormOn;
+float moistureSupply(float2 pos){
+ float zone=smoothstep(.14,.88,pos.x+.09*sin(pos.y*9));
+ float pockets=noise(float3(pos*18,7))*.65+noise(float3(pos*7,4))*.35;
+ return saturate(.04+.46*zone+.83*smoothstep(.36,.81,pockets)*smoothstep(.02,.52,zone));
+}
+float2 regionalWind(float2 pos){
+ float2 delta=pos-center;
+ float radiusScale=StormScale*Influence;
+ return float2(cos(Heading),sin(Heading))*.24+StormOn*float2(-delta.y,delta.x)*23*exp(-dot(delta,delta)*65/(radiusScale*radiusScale));
+}
+#endif
+
+float veilSource(float2 pos){
+ return .68*noise(float3(pos*24,6.2))+.32*noise(float3(pos*49,2.7));
+}
+#ifdef REBUILD_ONLY
+float cloudTarget(float humidity,float2 pos){
+ float radius=length(pos-center);
+#ifdef REGIONAL_SKY
+ radius/=StormScale;
+#endif
+ float lift=exp(-pow(abs(radius-.047)/.034,2));
+#ifdef REGIONAL_SKY
+ lift*=StormOn;
+#endif
+ return smoothstep(.22,.80,humidity+.10*lift);
+}
+#endif
+[numthreads(8,8,1)] void Seed(uint2 id:SV_DispatchThreadID){
+ float2 pos=(id+.5)/128.;
+#ifdef REBUILD_ONLY
+ float humidity=.78*noise(float3(pos*7,2))+.22*veilSource(pos);
+#ifdef REGIONAL_SKY
+ humidity=moistureSupply(pos);
+#ifdef CYCLE_WORLD
+ Result[id]=float4(regionalWind(pos),0,.37+.26*humidity);
+ NextCycle[id]=0;
+#else
+ Result[id]=float4(regionalWind(pos),cloudTarget(humidity,pos),humidity);
+#endif
+#else
+ Result[id]=float4(wind(pos),cloudTarget(humidity,pos),humidity);
+#endif
+#else
+ Result[id]=float4(wind(pos),noise(float3(pos*7,2)),veilSource(pos));
+#endif
+}
+[numthreads(8,8,1)] void Advect(uint2 id:SV_DispatchThreadID){
+ float2 pos=(id+.5)/128.;
+#ifdef REBUILD_ONLY
+ float seconds=.1*WeatherRate;
+ float4 old=State.SampleLevel(sampler_State,pos-State[id].xy*WeatherRate/128.,0);
+#ifdef REGIONAL_SKY
+ old.xy=lerp(old.xy,regionalWind(pos),1-exp(-seconds*.9));
+#ifdef CYCLE_WORLD
+ old.w=lerp(old.w,.37+.26*moistureSupply(pos),1-exp(-seconds*.035));
+#else
+ old.w=lerp(old.w,moistureSupply(pos),1-exp(-seconds*.24));
+#endif
+#else
+ old.xy=lerp(old.xy,wind(pos),1-exp(-seconds*.9));
+ float humid=mask(pos,float2(.72,.59),.15),dry=mask(pos,float2(.32,.46),.14);
+ old.w=lerp(old.w,1,1-exp(-seconds*.9*humid));
+ old.w*=exp(-seconds*1.3*dry);
+#endif
+#ifdef CYCLE_WORLD
+ float backCover=CycleMemory.SampleLevel(sampler_CycleMemory,pos-State[id].xy*WeatherRate/128.,0).x;
+ float dist=frac(pos.x-.1-.016*Clock+.12*(pos.y-.5)+.5)-.5;
+ float lift=exp(-dist*dist/.014);
+ float radius=length(pos-center)/StormScale;
+ float threshold=.655-.29*lift-.10*StormOn*exp(-pow(abs(radius-.047)/.034,2));
+ float total=old.w+old.z,sigma=max(.001,Spread);
+ float fraction=saturate((total+sigma-threshold)/(2*sigma));
+ float eq=max(total-sigma-threshold,0)+sigma*fraction*fraction;
+ float transfer=clamp((eq-old.z)*(1-exp(-seconds/(eq>old.z?1.2:2.8))),-old.z,old.w);
+ old.z+=transfer;old.w-=transfer;
+ float visible=lerp(backCover,fraction,1-exp(-seconds/(fraction>backCover?1.3:3.2)));
+ NextCycle[id]=float4(old.z<.0001?0:visible,fraction,transfer/max(seconds,.00001),lift);
+#else
+ float target=cloudTarget(old.w,pos);
+ old.z=lerp(old.z,target,1-exp(-seconds/(target>old.z?1.6:3.8)));
+#endif
+#else
+ float4 old=State.SampleLevel(sampler_State,pos-State[id].xy/128.,0);
+ old.xy=lerp(old.xy,wind(pos),.085);
+ old.z=lerp(old.z,1,.14*mask(pos,float2(.72,.59),.15));
+ old.z*=1-.2*mask(pos,float2(.32,.46),.14);
+ old.w=lerp(old.w,veilSource(pos),.022);
+#endif
+ Result[id]=old;
+}
+
+[numthreads(8,8,1)] void Drift(uint2 id:SV_DispatchThreadID){
+ float span=extent;
+#ifdef REGIONAL_SKY
+ span*=StormScale;
+#endif
+ float2 uv=(id+.5)/512., pos=center+(uv-.5)*span, delta=pos-center;
+ float radius=length(delta);
+ float4 weather=State.SampleLevel(sampler_State,pos,0);
+ float2 velocity=weather.xy/128.-delta*.014*exp(-radius*radius*85);
+#ifdef REGIONAL_SKY
+ radius/=StormScale;
+ velocity=weather.xy/128.-StormOn*delta*.014*exp(-radius*radius*85);
+#endif
+#ifdef REBUILD_ONLY
+ velocity*=WeatherRate;
+#endif
+ float2 back=uv-velocity/span;
+ float ink=noise(float3(pos*27,ShapeSeed+.0015*DriftStep));
+#ifdef REBUILD_ONLY
+ ink=noise(float3(pos*27,ShapeSeed+.015*Clock));
+#ifdef REGIONAL_SKY
+ ink=noise(float3((center+delta/StormScale)*27,ShapeSeed+.015*Clock));
+#endif
+#endif
+ float source=smoothstep(.28,.73,ink)*lerp(.6,1,weather.z);
+ float old=Tracer.SampleLevel(sampler_Tracer,back,0);
+ float replenish=.008+.07*smoothstep(.08,.16,radius);
+#ifdef REBUILD_ONLY
+ replenish=1-pow(1-replenish,WeatherRate);
+#endif
+ Scalar[id]=DriftStep==0?source:lerp(old,source,replenish);
+}
+
+float2 weatherAt(float2 pos,float footprint){
+ float2 delta=pos-center;
+#ifdef REGIONAL_SKY
+ delta/=StormScale;
+ footprint/=StormScale;
+#endif
+ float radius=length(delta), inside=1-smoothstep(.13,.19,radius);
+ float mip=max(0.,log2(max(.001,footprint*512/extent)));
+ float trail=Tracer.SampleLevel(sampler_Tracer,delta/extent+.5,mip);
+ float4 field=State.SampleLevel(sampler_State,pos,0);
+ float bg=field.z+(field.w-.5)*.50*(1-smoothstep(.42,.83,field.z));
+#ifdef REBUILD_ONLY
+ bg=field.z;
+#ifdef CYCLE_WORLD
+ float visible=CycleMemory.SampleLevel(sampler_CycleMemory,pos,0).x;
+ float patch=noise(float3(pos*24,3.4));
+ bg=smoothstep(.92,1.08,visible+smoothstep(.22,.78,patch))*
+    saturate(.42+3*field.z/max(.015,visible));
+#endif
+#endif
+ float eye=smoothstep(.017,.029,radius+.003*(trail-.5));
+ float wall=exp(-pow(abs(radius-.039)/.021,2));
+ float amount=lerp(bg,.14+.77*trail+.54*wall,inside)*eye;
+#ifdef REGIONAL_SKY
+ amount=lerp(bg,amount,StormOn);
+ wall*=StormOn;
+#endif
+ return float2(amount,wall*eye);
+}
+
+#ifndef REBUILD_ONLY
+[numthreads(8,8,1)] void View(uint2 id:SV_DispatchThreadID){
+ uint width,height;Result.GetDimensions(width,height);if(id.x>=width||id.y>=height)return;
+ float2 screen=((id+.5)/float2(width,height)-.5)*float2(Aspect,1);
+ float transition=smoothstep(1,3.6,Zoom);
+ float angle=lerp(1.570796,Pitch,transition),sn=sin(angle),cs=cos(angle);
+ float distance=max(1.,1./Aspect)/(.76*Zoom);
+ float3 focus=float3(lerp(.5,center.x,transition),.025*transition,lerp(.5,center.y,transition));
+ float3 origin=focus+float3(0,sn,-cs)*distance;
+ float3 ray=normalize(float3(.76*screen.x,-sn+.76*screen.y*cs,cs+.76*screen.y*sn));
+ float start=max(0.,(.095-origin.y)/ray.y),end=-origin.y/ray.y;
+ float stride=(end-start)/44;
+ float2 ground=origin.xz+end*ray.xz;
+ float3 color=float3(.045,.13,.18);
+ if(all(ground>=0)&&all(ground<=1))
+ color+=float3(.012,.031,.031)*smoothstep(.28,.72,noise(float3(ground*9,4)));
+ [loop]for(int layer=0;layer<44;layer++){
+ float travel=start+(layer+.5)*stride;
+ float3 pos=origin+travel*ray;if(any(pos.xz<0)||any(pos.xz>1))continue;
+ float footprint=.76*travel/(height*max(.18,-ray.y));
+ float2 data=weatherAt(pos.xz,footprint);
+ float grain=noise(float3(pos.xz*35,2.3));
+ float cover=data.x+.11*(grain-.5)-.34;
+ float top=.008+.063*cover+.018*data.y;
+ float shell=lerp(-.14,0.,transition);
+ if(cover<shell||pos.y>top)continue;
+ float low=max(start,travel-stride),high=travel;
+ [unroll]for(int refine=0;refine<4;refine++){
+ float mid=(low+high)*.5;float3 probe=origin+ray*mid;
+ float2 sampleData=weatherAt(probe.xz,footprint);
+ float testCover=sampleData.x+.11*(noise(float3(probe.xz*35,2.3))-.5)-.34;
+ if(testCover>=shell && probe.y<=.008+.063*testCover+.018*sampleData.y)high=mid;else low=mid;}
+ pos=origin+ray*high;data=weatherAt(pos.xz,footprint);
+ float2 sun=weatherAt(pos.xz+float2(-.006,.004),footprint);
+ float contrast=(data.x-sun.x)*1.4;
+ float shade=.43+.31*data.x+transition*(contrast+.22*(grain-.5));
+ float3 pigment=shade<.41?float3(.20,.22,.39):shade<.60?float3(.40,.44,.60):shade<.81?float3(.69,.76,.84):float3(.98,.91,.76);
+ float column=smoothstep(.21,.71,data.x+.08*(grain-.5));
+ float opacity=floor(column*4+.5)*.25;
+ color=lerp(color,pigment,lerp(opacity,1.,transition));
+ break;}
+ Result[id]=float4(color,1);
+}
+#endif

@@ -1,5 +1,6 @@
 using UnityEngine;
 using UnityEngine.Rendering;
+using UnityEngine.Rendering.Universal;
 using System.Collections.Generic;
 
 namespace TA.PixelRender
@@ -12,6 +13,10 @@ namespace TA.PixelRender
         [Range(1,7)] public int informationScale = 3;
         public int InformationScale => Mathf.Clamp(informationScale,1,7);
         [Range(32,540)] public int verticalResolution = 180;
+        [Tooltip("Match the Game viewport and camera framing. Vertical Resolution is the approximate pixel density; integer screen pixels may adjust the actual buffer dimensions.")]
+        public bool followViewport=true;
+        public int ScreenPixelScale { get; private set; }=1;
+        Vector2 captureProjectionScale=Vector2.one;
         public BufferView view;
         public LayerMask captureLayers = 1 << 29;
         [Header("Camera pixel alignment")]
@@ -20,6 +25,8 @@ namespace TA.PixelRender
         [Tooltip("Apply render-only origin alignment to Pixel Snap Group components and their child renderers. Standard orthographic projections only.")]
         public bool objectPixelSnap=true;
         public PixelFrameData Frame { get; private set; }
+        // Optional atmosphere/background passes composite on Output before transparent materials read it.
+        public event System.Action<CommandBuffer, PixelCamera> BeforeTransparency;
         [Header("Sloane-style connectivity outline")]
         public bool outlineEnabled = true;
         [Min(0.001f)] public float connectivityThreshold = 0.05f;
@@ -30,9 +37,23 @@ namespace TA.PixelRender
         public RenderTexture WorldNormal { get; private set; }
         public RenderTexture LinearDepth { get; private set; }
         public RenderTexture Radiance { get; private set; }
+        public RenderTexture BakedGI { get; private set; }
+        const int SurfaceTargetCount=5;
+        static readonly Vector4[] probeCoefficients=new Vector4[7];
         public RenderTexture Connectivity { get; private set; }
         public bool RigidPresentationActive { get; private set; }
         readonly Dictionary<PixelSnapGroup,Matrix4x4> groupOffsets=new Dictionary<PixelSnapGroup,Matrix4x4>();
+        readonly List<TransparentDraw> transparentDraws=new List<TransparentDraw>();
+
+        struct TransparentDraw
+        {
+            public Renderer renderer;
+            public Material material;
+            public Matrix4x4 offset,pose;
+            public int submesh,pass,queue;
+            public float depth;
+        }
+
         public int UnsupportedMaterials { get; private set; }
         CommandBuffer commands;
         Material preview;
@@ -41,9 +62,24 @@ namespace TA.PixelRender
         float previousAspect;
         Camera source;
         Camera display;
+        UniversalAdditionalCameraData displayData;
+        public Camera DisplayCamera => display;
+        [Tooltip("URP post-processing profile used only by the pixel display camera.")]
+        public VolumeProfile screenVolumeProfile;
+        [Tooltip("Optional sRGB palette LUT. An N×N×N cube is stored as an N² by N strip.")]
+        public Texture2D screenPaletteLut;
+        [Tooltip("Luminance bands per exposure stop. Zero disables quantization. When enabled, this takes precedence over the palette LUT.")]
+        [Range(0,8)] public int luminanceStepsPerStop;
+        Volume screenVolume;
         RenderTexture previous;
         void OnEnable()
         {
+            if(SystemInfo.supportedRenderTargetCount<SurfaceTargetCount)
+            {
+                Debug.LogError("Pixel Camera requires five simultaneous render targets for baked GI.",this);
+                enabled=false;
+                return;
+            }
             source = GetComponent<Camera>(); previous = source.targetTexture;
             captureMask = source.cullingMask; previousAspect = source.aspect;
             source.cullingMask = 0;
@@ -61,26 +97,60 @@ namespace TA.PixelRender
             display.clearFlags = CameraClearFlags.SolidColor;
             display.backgroundColor = Color.black;
             display.depth = source.depth + 1;
+            display.allowHDR=true;
+            display.allowMSAA=false;
+            displayData=display.GetUniversalAdditionalCameraData();
+            SelectDisplayRenderer();
+            displayData.renderPostProcessing=true;
+            displayData.antialiasing=AntialiasingMode.None;
+            displayData.volumeLayerMask=source.GetUniversalAdditionalCameraData().volumeLayerMask;
+            displayData.volumeTrigger=source.transform;
+            screenVolume=go.AddComponent<Volume>();screenVolume.isGlobal=true;screenVolume.priority=1000;screenVolume.weight=0;
+            screenVolume.sharedProfile=screenVolumeProfile?screenVolumeProfile:Resources.Load<VolumeProfile>("PixelScreenBloom");
             EnsureTargets();
             RenderPipelineManager.endCameraRendering += RenderInformation;
+            RenderPipelineManager.beginCameraRendering += BeginDisplay;
         }
         void LateUpdate() { EnsureTargets(); }
         public void EnsureTargets()
         {
             if(!source || !isActiveAndEnabled) return;
+            display.rect=source.rect;display.targetDisplay=source.targetDisplay;display.depth=source.depth+1;
             int height = Mathf.Clamp(verticalResolution, 32, 540);
             int width = Mathf.RoundToInt(height * 16f / 9f);
+            captureProjectionScale=Vector2.one;
+            if(followViewport)
+            {
+                int viewportW=Mathf.Max(1,display.pixelWidth),viewportH=Mathf.Max(1,display.pixelHeight);
+#if UNITY_EDITOR
+                if(!Application.isPlaying&&!display.targetTexture)
+                {
+                    // pixelWidth/Screen.width can describe the Scene camera preview
+                    // during editor repaints. Only the Game view defines presentation.
+                    var gameSize=UnityEditor.Handles.GetMainGameViewSize();
+                    viewportW=Mathf.Max(1,Mathf.RoundToInt(gameSize.x*source.rect.width));
+                    viewportH=Mathf.Max(1,Mathf.RoundToInt(gameSize.y*source.rect.height));
+                }
+#endif
+                ScreenPixelScale=Mathf.Max(1,Mathf.RoundToInt((float)viewportH/height));
+                width=Mathf.CeilToInt((float)viewportW/ScreenPixelScale);
+                height=Mathf.CeilToInt((float)viewportH/ScreenPixelScale);
+                source.aspect=(float)viewportW/viewportH;
+                // Capture only a subpixel border beyond the camera frustum. Integer
+                // presentation crops this border, keeping the visible vertical FOV.
+                captureProjectionScale=new Vector2((float)viewportW/(width*ScreenPixelScale),(float)viewportH/(height*ScreenPixelScale));
+            }
+            else source.aspect=16f/9f;
             int infoH = height*InformationScale, infoW = width*InformationScale;
-            if (Output && Albedo && Output.IsCreated() && Albedo.IsCreated() && Output.width == width && Output.height == height && Albedo.height==infoH && Albedo.width==infoW) return;
+            if (Output && Albedo && Output.IsCreated() && Albedo.IsCreated() && BakedGI && BakedGI.IsCreated() && Output.width == width && Output.height == height && Albedo.height==infoH && Albedo.width==infoW) return;
             Release();
             Albedo = Target("Pixel Albedo",infoW,infoH,RenderTextureFormat.ARGBHalf,24);
             WorldNormal = Target("Pixel World Normal",infoW,infoH,RenderTextureFormat.ARGBHalf);
             LinearDepth = Target("Pixel Linear Depth",infoW,infoH,RenderTextureFormat.ARGBFloat);
             Radiance = Target("Pixel source radiance (emission)",infoW,infoH,RenderTextureFormat.ARGBHalf);
-            Output = Target("Pixel output",width,height,RenderTextureFormat.ARGB32,24);
+            BakedGI = Target("Pixel baked diffuse irradiance",infoW,infoH,RenderTextureFormat.ARGBHalf);
+            Output = Target("Pixel output HDR",width,height,RenderTextureFormat.ARGBHalf);
             Connectivity = Target("Pixel four-way connectivity",width,height,RenderTextureFormat.ARGBHalf);
-            source.targetTexture = Output;
-            source.aspect = 16f / 9f;
         }
         static RenderTexture Target(string label,int w,int h,RenderTextureFormat format,int depth=0)
         {
@@ -89,7 +159,19 @@ namespace TA.PixelRender
         }
         void RenderInformation(ScriptableRenderContext context,Camera camera)
         {
-            if(camera==source) RenderNow();
+            // Editor camera previews temporarily redirect this Camera to their own RT.
+            // They must not resize the Game buffers or alter the Inspector's target.
+            if(camera==source && camera.targetTexture==previous) RenderNow();
+            if(camera==display&&screenVolume)screenVolume.weight=0;
+        }
+        void BeginDisplay(ScriptableRenderContext context,Camera camera)
+        {
+            if (camera == display) SelectDisplayRenderer();
+            if(screenVolume){screenVolume.sharedProfile=screenVolumeProfile?screenVolumeProfile:Resources.Load<VolumeProfile>("PixelScreenBloom");screenVolume.weight=camera==display?1:0;}
+        }
+        void SelectDisplayRenderer()
+        {
+            displayData.SetRenderer(PixelScreenFeature.FindRendererIndex(GraphicsSettings.currentRenderPipeline as UniversalRenderPipelineAsset));
         }
         // Also used by the offline validator. No GPU readback in the frame loop.
         public void RenderNow()
@@ -99,23 +181,37 @@ namespace TA.PixelRender
             if(!preview || !Albedo || !Output) return;
             var animationClock=GetComponent<PixelAnimationClock>();
             RigidPresentationActive=animationClock && animationClock.IsRunning;
-            Frame=new PixelFrameData(source,Output.width,Output.height,cameraPixelSnap);
+            Frame=new PixelFrameData(source,Output.width,Output.height,cameraPixelSnap,captureProjectionScale);
             commands.Clear();
             commands.SetGlobalMatrix("_PixelCaptureVP",Frame.ViewProjection);
             commands.SetGlobalMatrix("_PixelCaptureView",Frame.View);
-            commands.SetRenderTarget(new RenderTargetIdentifier[]{Albedo,WorldNormal,LinearDepth,Radiance},Albedo.depthBuffer);
+            commands.SetRenderTarget(new RenderTargetIdentifier[]{Albedo,WorldNormal,LinearDepth,Radiance,BakedGI},Albedo.depthBuffer);
             RecordGeometry(animationClock);
             var trail=GetComponent<PixelSubpixelTrail>();
-            bool active=trail&&trail.Prepare(this,source);
+            bool active=trail&&trail.Prepare(this,source,RigidPresentationActive?animationClock:null);
             bool composed=active&&trail.HasGenerations;
+            commands.SetGlobalFloat("_PixelTrailOutlineActive",0);
             if(composed)
             {
                 trail.SaveScene(commands,this);
                 RecordShading();trail.SaveOutput(commands,this);
                 trail.RecordResolve(commands,this,source.backgroundColor.linear);
             }
-            RecordShading(!composed);
+            // Resolve binds the immutable scene depth. Only the second shading pass
+            // treats visible residuals as coverage regions rather than static surfaces.
+            commands.SetGlobalFloat("_PixelTrailOutlineActive",composed?1:0);
+            var lighting=RecordShading(!composed);
             if(composed)trail.ProtectBody(commands,this);
+            if(view==BufferView.Outlined && (!lighting || lighting.view==PixelToonLighting.LightingView.Composite))
+            {
+                var standaloneGI=lighting ? null : GetComponent<PixelScreenSpaceGI>();
+                if(!standaloneGI || !standaloneGI.isActiveAndEnabled || standaloneGI.view==PixelScreenSpaceGI.GIView.Off)
+                {
+                    BeforeTransparency?.Invoke(commands, this);
+                    RecordTransparency(lighting);
+                }
+            }
+            commands.SetGlobalFloat("_PixelTrailOutlineActive",0);
             if(view==BufferView.TrailCoverage)
             {
                 if(active)trail.RecordDebug(commands,this);
@@ -160,11 +256,10 @@ namespace TA.PixelRender
             bool lit=lighting && lighting.isActiveAndEnabled && lighting.RecordLighting(commands,this,source);
             var gi=GetComponent<PixelScreenSpaceGI>();
             bool hasGI=gi && gi.isActiveAndEnabled && gi.view!=PixelScreenSpaceGI.GIView.Off;
-            // GI is traced from the immutable scene once. Residual surfaces receive that field
-            // through the composite, but never become GI sources or contaminate its history.
+            // Keep the screen-space GI diagnostic available independently of baked lighting.
             if(hasGI && updateGI) gi.Record(commands,this,source,lit ? lighting.DirectRadiance : null,!lit);
             else if(hasGI && !lit)gi.Present(commands,this);
-            if(lit) lighting.RecordComposite(commands,this,source,hasGI ? gi.IndirectDiffuse : null);
+            if(lit) lighting.RecordComposite(commands,this,source);
             return lit ? lighting : null;
         }
         void RecordGeometry(PixelAnimationClock clock)
@@ -172,7 +267,9 @@ namespace TA.PixelRender
             commands.SetViewport(new Rect(0,0,Albedo.width,Albedo.height));
             commands.ClearRenderTarget(true,true,Color.clear);
             groupOffsets.Clear();
+            transparentDraws.Clear();
             UnsupportedMaterials=0;
+            var lightmaps=LightmapSettings.lightmaps;
             foreach(var root in gameObject.scene.GetRootGameObjects())
             foreach(var renderer in root.GetComponentsInChildren<Renderer>())
             {
@@ -198,12 +295,25 @@ namespace TA.PixelRender
                 var emitter=renderer.GetComponentInParent<PixelTrailEmitter>();
                 commands.SetGlobalFloat("_PixelSurfaceId",emitter?emitter.SurfaceId:0);
                 commands.SetGlobalFloat("_PixelCaptureLayer",renderer.gameObject.layer);
+                BindBakedGI(commands,renderer,lightmaps);
                 var materials=renderer.sharedMaterials;
                 for(int i=0;i<materials.Length;i++)
                 {
                     var material=materials[i];if(!material)continue;
                     int pass=material.FindPass("PixelSurface");
-                    if(pass<0){UnsupportedMaterials++;continue;}
+                    if(pass<0)
+                    {
+                        int transparentPass=material.FindPass("PixelTransparent");
+                        if(transparentPass<0){UnsupportedMaterials++;continue;}
+                        var center=offset.MultiplyPoint3x4(pose.MultiplyPoint3x4(renderer.bounds.center));
+                        transparentDraws.Add(new TransparentDraw
+                        {
+                            renderer=renderer,material=material,offset=offset,pose=pose,
+                            submesh=i,pass=transparentPass,queue=material.renderQueue,
+                            depth=-Frame.View.MultiplyPoint3x4(center).z
+                        });
+                        continue;
+                    }
                     commands.DrawRenderer(renderer,material,i,pass);
                 }
             }
@@ -212,6 +322,78 @@ namespace TA.PixelRender
             commands.SetGlobalMatrix("_PixelRigidNormal",Matrix4x4.identity);
             commands.SetGlobalFloat("_PixelSurfaceId",0);
         }
+        static readonly int TransparentBackground=Shader.PropertyToID("_PixelTransparentBackground");
+
+        static readonly int TransparentMask=Shader.PropertyToID("_PixelTransparentMask");
+
+        void RecordTransparency(PixelToonLighting lighting)
+        {
+            if(transparentDraws.Count==0) return;
+            transparentDraws.Sort((a,b)=>
+            {
+                int queue=a.queue.CompareTo(b.queue);
+                return queue!=0 ? queue : b.depth.CompareTo(a.depth);
+            });
+
+            int scale=InformationScale;
+            // Match the opaque center sample, including the selected half-texel on even scales.
+            float sampleOffset=(Mathf.Floor(scale*.5f)+.5f)/scale-.5f;
+            var clipShift=Matrix4x4.Translate(new Vector3(-2*sampleOffset/Output.width,
+                (SystemInfo.graphicsUVStartsAtTop ? 2 : -2)*sampleOffset/Output.height,0));
+            commands.SetGlobalMatrix("_PixelTransparentVP",clipShift*Frame.ViewProjection);
+            var position=Frame.InverseView.GetColumn(3);
+            position.w=source.orthographic ? 1 : 0;
+            commands.SetGlobalVector("_PixelTransparentCamera",position);
+            commands.SetGlobalVector("_PixelTransparentViewAxis",Frame.InverseView.GetColumn(2));
+            commands.SetGlobalTexture("_PixelOpaqueDepth",LinearDepth);
+            commands.SetGlobalInt("_PixelTransparentScale",scale);
+            // Read a stable opaque scene while writing the transparent result to Output.
+            commands.GetTemporaryRT(TransparentBackground,Output.descriptor,FilterMode.Point);
+            commands.CopyTexture(Output,new RenderTargetIdentifier(TransparentBackground));
+            commands.SetGlobalTexture(TransparentBackground,new RenderTargetIdentifier(TransparentBackground));
+            commands.SetGlobalVector("_PixelTransparentSize",new Vector4(Output.width,Output.height,0,0));
+            if(lighting) lighting.BindTransparentLights(commands);
+            else commands.SetGlobalInt("_LightCount",0);
+
+            var maskDescriptor=Output.descriptor;
+            maskDescriptor.colorFormat=RenderTextureFormat.RGFloat;
+            maskDescriptor.depthBufferBits=24;
+            commands.GetTemporaryRT(TransparentMask,maskDescriptor,FilterMode.Point);
+            commands.SetRenderTarget(TransparentMask);
+            commands.ClearRenderTarget(true,true,Color.clear);
+            commands.SetViewport(new Rect(0,0,Output.width,Output.height));
+            var ids=new Dictionary<Renderer,int>();
+            foreach(var draw in transparentDraws)
+            {
+                if(!ids.TryGetValue(draw.renderer,out int id))
+                {
+                    id=ids.Count+1;
+                    ids.Add(draw.renderer,id);
+                }
+                int maskPass=draw.material.FindPass("PixelTransparentMask");
+                if(maskPass>=0) RecordTransparentDraw(draw,maskPass,id);
+            }
+            commands.SetGlobalTexture(TransparentMask,new RenderTargetIdentifier(TransparentMask));
+            commands.SetRenderTarget(Output);
+            commands.SetViewport(new Rect(0,0,Output.width,Output.height));
+            foreach(var draw in transparentDraws)
+                RecordTransparentDraw(draw,draw.pass,ids[draw.renderer]);
+            commands.ReleaseTemporaryRT(TransparentMask);
+            commands.ReleaseTemporaryRT(TransparentBackground);
+            commands.SetGlobalMatrix("_PixelObjectSnap",Matrix4x4.identity);
+            commands.SetGlobalMatrix("_PixelRigidDelta",Matrix4x4.identity);
+            commands.SetGlobalMatrix("_PixelRigidNormal",Matrix4x4.identity);
+        }
+        void RecordTransparentDraw(TransparentDraw draw,int pass,int id)
+        {
+            commands.SetGlobalMatrix("_PixelObjectSnap",draw.offset);
+            commands.SetGlobalMatrix("_PixelRigidDelta",draw.pose);
+            commands.SetGlobalMatrix("_PixelRigidNormal",draw.pose.inverse.transpose);
+            commands.SetGlobalInt("_PixelTransparentId",id);
+            commands.SetGlobalInt("_PixelTransparentLayer",draw.renderer.gameObject.layer);
+            commands.DrawRenderer(draw.renderer,draw.material,draw.submesh,pass);
+        }
+
         internal Matrix4x4 AlignmentForRoot(Renderer renderer,PixelRigidAnimation actor,Matrix4x4 root)
         {
             if(!objectPixelSnap)return Matrix4x4.identity;
@@ -221,19 +403,37 @@ namespace TA.PixelRender
             if(actor&&(pivot==actor.transform||pivot.IsChildOf(actor.transform)))origin=root.MultiplyPoint3x4(actor.RelativeMatrix(pivot).MultiplyPoint3x4(Vector3.zero));
             return group.RenderOffset(Frame,origin);
         }
-        void OnGUI()
+        internal static void BindBakedGI(CommandBuffer cmd,Renderer renderer,LightmapData[] lightmaps)
         {
-            if (!Output) return;
-            GUI.depth = 100;
-            GUI.DrawTexture(new Rect(0, 0, Screen.width, Screen.height), Texture2D.blackTexture);
-            float scale = Mathf.Min((float)Screen.width / Output.width, (float)Screen.height / Output.height);
-            if (scale >= 1) scale = Mathf.Floor(scale);
-            float w = Output.width * scale, h = Output.height * scale;
-            GUI.DrawTexture(new Rect((Screen.width-w)/2, (Screen.height-h)/2, w, h), Output, ScaleMode.StretchToFill, false);
+            int index=renderer.lightmapIndex;
+            var lightmap=index>=0 && index<lightmaps.Length ? lightmaps[index] : null;
+            if(lightmap!=null && lightmap.lightmapColor)
+            {
+                cmd.SetGlobalTexture("_PixelLightmap",lightmap.lightmapColor);
+                bool directional=LightmapSettings.lightmapsMode==LightmapsMode.CombinedDirectional && lightmap.lightmapDir;
+                if(directional) cmd.SetGlobalTexture("_PixelLightmapDirection",lightmap.lightmapDir);
+                cmd.SetGlobalVector("_PixelLightmapST",renderer.lightmapScaleOffset);
+                cmd.SetGlobalInt("_PixelBakedGIMode",directional ? 2 : 1);
+                return;
+            }
+
+            var probe=RenderSettings.ambientProbe;
+            var anchor=renderer.probeAnchor;
+            if(renderer.lightProbeUsage!=LightProbeUsage.Off && LightmapSettings.lightProbes)
+                LightProbes.GetInterpolatedProbe(anchor ? anchor.position : renderer.bounds.center,renderer,out probe);
+            for(int channel=0;channel<3;channel++)
+            {
+                probeCoefficients[channel]=new Vector4(probe[channel,3],probe[channel,1],probe[channel,2],probe[channel,0]-probe[channel,6]);
+                probeCoefficients[channel+3]=new Vector4(probe[channel,4],probe[channel,5],3*probe[channel,6],probe[channel,7]);
+            }
+            probeCoefficients[6]=new Vector4(probe[0,8],probe[1,8],probe[2,8],1);
+            cmd.SetGlobalVectorArray("_PixelProbeSH",probeCoefficients);
+            cmd.SetGlobalInt("_PixelBakedGIMode",0);
         }
         void OnDisable()
         {
             RenderPipelineManager.endCameraRendering -= RenderInformation;
+            RenderPipelineManager.beginCameraRendering -= BeginDisplay;
             if (source) { source.targetTexture = previous; source.cullingMask=captureMask; source.aspect=previousAspect; }
             Release();
             commands?.Release(); commands=null;
@@ -248,13 +448,13 @@ namespace TA.PixelRender
         {
             GetComponent<PixelSubpixelTrail>()?.ResetHistory();
             groupOffsets.Clear();
-            if (source && source.targetTexture == Output) source.targetTexture = previous;
             ReleaseTarget(Output); ReleaseTarget(Albedo); ReleaseTarget(WorldNormal); ReleaseTarget(LinearDepth);
             ReleaseTarget(Radiance); Radiance=null;
+            ReleaseTarget(BakedGI); BakedGI=null;
             ReleaseTarget(Connectivity); Connectivity=null;
             Output = Albedo = WorldNormal = LinearDepth = null;
         }
-        static void ReleaseTarget(RenderTexture rt) { if(rt) { rt.Release(); Dispose(rt); } }
+        static void ReleaseTarget(RenderTexture rt) { if(rt) { if(RenderTexture.active==rt)RenderTexture.active=null;rt.Release(); Dispose(rt); } }
         static void Dispose(Object obj) { if(!obj) return; if(Application.isPlaying) Destroy(obj); else DestroyImmediate(obj); }
     }
 }

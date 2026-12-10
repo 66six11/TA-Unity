@@ -1,0 +1,18 @@
+#pragma kernel Seed
+#pragma kernel Advect
+#pragma kernel Divergence
+#pragma kernel Jacobi
+#pragma kernel Project
+#pragma kernel Ink
+#include "WeatherLab.compute"
+Texture2D<float> Previous;
+SamplerState sampler_Previous;
+int Age;
+[numthreads(8,8,1)] void Ink(uint2 id:SV_DispatchThreadID){
+ float2 uv=(id+.5)/512.;
+ float2 velocity=State.SampleLevel(sampler_State,uv,0).xy;
+ float2 back=uv-velocity/128.;
+ float source=noise(float3(uv*14,1.4+Age*.002))*.74+noise(float3(uv*32,3))*.26;
+ float old=Previous.SampleLevel(sampler_Previous,back,0);
+ Scalar[id]=Age==0?source:lerp(old,source,.011);
+}

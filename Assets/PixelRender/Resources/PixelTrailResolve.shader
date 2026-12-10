@@ -6,7 +6,7 @@ Shader "Hidden/TA/PixelTrailResolve"
         #include "UnityCG.cginc"
         sampler2D _TrailBaseDepth,_TrailBaseAlbedo,_TrailResolvedDepth;
         float4 _TrailInfo,_TrailOutput;
-        int _TrailScale;
+        int _TrailScale,_TrailCacheScale;
         float2 Center(float2 uv){return (floor(uv*_TrailOutput.xy)*_TrailScale+floor(_TrailScale*.5)+.5)*_TrailInfo.zw;}
         bool Inside(float2 uv){return all(uv>=0)&&all(uv<1);}
         bool Actor(float4 d){return d.a>.5&&d.b>.5;}
@@ -17,22 +17,26 @@ Shader "Hidden/TA/PixelTrailResolve"
             ZTest Always ZWrite Off Cull Off
             HLSLPROGRAM
             #pragma target 4.0
+            #pragma require mrt8
             #pragma vertex Vert
             #pragma fragment Frag
-            sampler2D _TrailCurrentAlbedo,_TrailCurrentNormal,_TrailCurrentDepth,_TrailCurrentEmission;
-            sampler2D _TrailCacheAlbedo,_TrailCacheNormal,_TrailCacheDepth,_TrailCacheEmission;
+            sampler2D _TrailCurrentAlbedo,_TrailCurrentNormal,_TrailCurrentDepth,_TrailCurrentEmission,_TrailCurrentBakedGI;
+            sampler2D _TrailCacheAlbedo,_TrailCacheNormal,_TrailCacheDepth,_TrailCacheEmission,_TrailCacheBakedGI;
             float4 _TrailOffset,_TrailCacheSize,_TrailBackground,_TrailGenerationAge;
             float _TrailStrength,_TrailTolerance;
             int _TrailLevels,_TrailBoundary;
             struct Varying{float4 position:SV_POSITION;};
             Varying Vert(float3 p:POSITION){Varying o;o.position=float4(p,1);return o;}
-            struct Buffers{float4 albedo:SV_Target0;float4 normal:SV_Target1;float4 depth:SV_Target2;float4 emission:SV_Target3;};
+            struct Buffers{float4 albedo:SV_Target0;float4 normal:SV_Target1;float4 depth:SV_Target2;float4 emission:SV_Target3;float4 bakedGI:SV_Target4;};
             Buffers Frag(Varying input)
             {
                 float2 uv=input.position.xy*_TrailInfo.zw;
                 Buffers o;o.albedo=tex2Dlod(_TrailCurrentAlbedo,float4(uv,0,0));o.normal=tex2Dlod(_TrailCurrentNormal,float4(uv,0,0));
                 o.depth=tex2Dlod(_TrailCurrentDepth,float4(uv,0,0));o.emission=tex2Dlod(_TrailCurrentEmission,float4(uv,0,0));
-                float2 pixel=floor(input.position.xy/_TrailScale),cachePixel=pixel-_TrailOffset.xy+_TrailOffset.w;
+                o.bakedGI=tex2Dlod(_TrailCurrentBakedGI,float4(uv,0,0));
+                // Map information samples to the selected history grid. Full-resolution
+                // mode preserves independent depths; output mode repeats the selected sample.
+                float2 pixel=floor(input.position.xy*_TrailCacheScale/_TrailScale),cachePixel=pixel-_TrailOffset.xy+_TrailOffset.w;
                 float2 cacheUV=(cachePixel+.5)*_TrailCacheSize.zw;
                 if(!Inside(cacheUV))return o;
                 float4 candidate=tex2Dlod(_TrailCacheDepth,float4(cacheUV,0,0));
@@ -46,7 +50,7 @@ Shader "Hidden/TA/PixelTrailResolve"
                 if(_TrailBoundary>0)
                 {
                     bool boundary=false;
-                    [loop]for(int r=1;r<=_TrailBoundary;r++)[unroll]for(int k=0;k<4;k++)
+                    [loop]for(int r=1;r<=_TrailBoundary*_TrailCacheScale;r++)[unroll]for(int k=0;k<4;k++)
                     {
                         float2 direction=k==0?float2(1,0):k==1?float2(-1,0):k==2?float2(0,1):float2(0,-1);
                         float2 neighbor=cacheUV+direction*r*_TrailCacheSize.zw;
@@ -65,7 +69,8 @@ Shader "Hidden/TA/PixelTrailResolve"
                 if(accumulated&&o.emission.a>weight+.00001)return o;
                 float4 background=tex2Dlod(_TrailBaseAlbedo,float4(uv,0,0));
                 o.albedo=float4(lerp(background.a>.5?background.rgb:_TrailBackground.rgb,source.rgb,weight),1);
-                o.normal=tex2Dlod(_TrailCacheNormal,float4(cacheUV,0,0));o.depth=candidate;o.emission=float4(emission.rgb*weight,weight);return o;
+                o.normal=tex2Dlod(_TrailCacheNormal,float4(cacheUV,0,0));o.depth=candidate;o.emission=float4(emission.rgb*weight,weight);
+                o.bakedGI=tex2Dlod(_TrailCacheBakedGI,float4(cacheUV,0,0))*weight;return o;
             }
             ENDHLSL
         }

@@ -1,0 +1,15 @@
+#pragma kernel Seed CYCLE_WORLD
+#pragma kernel Advect CYCLE_WORLD
+#pragma kernel Divergence CYCLE_WORLD
+#pragma kernel Jacobi CYCLE_WORLD
+#pragma kernel Project CYCLE_WORLD
+#pragma kernel Coverage CYCLE_WORLD
+#pragma kernel View CYCLE_WORLD
+#pragma kernel Drift CYCLE_WORLD
+#pragma kernel Transport CYCLE_WORLD
+Texture2D<float4> CycleMemory;
+SamplerState sampler_CycleMemory;
+RWTexture2D<float4> NextCycle;
+float Spread;
+int CycleLayer;
+#include "RegionalSky.compute"

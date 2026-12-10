@@ -5,8 +5,17 @@ EditorBuildSettings:
   m_ObjectHideFlags: 0
   serializedVersion: 2
   m_Scenes:
-  - enabled: 1
+  - enabled: 0
     path: Assets/Scenes/SampleScene.unity
     guid: 99c9720ab356a0642a771bea13969a05
+  - enabled: 0
+    path: Assets/WeatherLab/WeatherLab.unity
+    guid: 8bca481117ba4ae69d51ee868b968884
+  - enabled: 0
+    path: Assets/WeatherLab/PixelWeather.unity
+    guid: a44725fd53734fa9adf5f332c8fb9226
+  - enabled: 1
+    path: Assets/WeatherLab/ScaleRebuild.unity
+    guid: 7e0f80357398466bba0a194fb0de41ad
   m_configObjects:
     com.unity.input.settings.actions: {fileID: -944628639613478452, guid: 052faaac586de48259a63d0c4782560b, type: 3}

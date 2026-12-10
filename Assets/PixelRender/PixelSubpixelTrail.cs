@@ -7,8 +7,9 @@ namespace TA.PixelRender
     [ExecuteAlways,DisallowMultipleComponent,RequireComponent(typeof(PixelCamera))]
     public sealed class PixelSubpixelTrail : MonoBehaviour
     {
-        [Range(1,60),Tooltip("Independent trail publication frequency; does not change animation or rendering FPS.")]
+        [Range(1,60),Tooltip("Trail publication frequency when the animation clock is inactive.")]
         public int updateRate=12;
+        [Tooltip("Lifetime in animation frames while the clock is active, otherwise in trail updates.")]
         [Range(0,4)] public int lifetimeFrames=1;
         [Range(1,4),Tooltip("Temporal colour classes. Same class keeps the newest colour; overlaps never accumulate opacity.")]
         public int colorLevels=2;
@@ -17,7 +18,9 @@ namespace TA.PixelRender
         public int boundaryWidth;
         [Range(0,64),Tooltip("Off-screen cache margin in output pixels. Newly exposed areas beyond this margin have no history.")]
         public int cacheMargin=16;
-        [Range(1,32),Tooltip("Angular subdivision budget. Adaptive half-pixel path sampling can exceed this budget to retain coverage.")]
+        [Tooltip("Capture independent information samples. Disable to capture one sample per output pixel for comparison and lower history memory use.")]
+        public bool highResolutionHistory=false;
+        [Range(1,32),Tooltip("Angular subdivision budget. Adaptive half-information-pixel path sampling can exceed this budget to retain coverage.")]
         public int maxSubdivisions=16;
         [Min(.001f)] public float depthTolerance=.03f;
         [Header("Effective pixel motion")]
@@ -36,7 +39,7 @@ namespace TA.PixelRender
         public int PublishedCount => history?.PublishedCount??0;
         public RenderTexture LatestDepth => history?.LatestDepth;
         public bool CameraSupported {get;private set;}
-        internal bool Prepare(PixelCamera surface,Camera camera)
+        internal bool Prepare(PixelCamera surface,Camera camera,PixelAnimationClock clock)
         {
             var p=surface.Frame.GPUProjection;
             CameraSupported=camera.orthographic&&surface.Frame.PixelWorldSize.x>0&&
@@ -44,7 +47,7 @@ namespace TA.PixelRender
             if(!isActiveAndEnabled||(!Application.isPlaying&&!previewInEditMode)||!CameraSupported||lifetimeFrames<=0||strength<=0)
             {ResetHistory();return false;}
             if(history==null)history=new PixelTrailHistory();
-            history.Prepare(surface,camera,this);return true;
+            history.Prepare(surface,this,clock);return true;
         }
         public void ResetHistory(){history?.Dispose();history=null;}
         internal void SaveScene(CommandBuffer cmd,PixelCamera surface){history.SaveScene(cmd,surface);}

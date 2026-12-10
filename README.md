@@ -31,7 +31,7 @@
 
 [物体原点对齐](Assets/PixelRender/ObjectAlignment.md)通过渲染矩阵统一平移 Pixel Snap Group 及其子模型，支持共享 Anchor；Transform 与模型形状保持不变。
 
-[独立次级像素拖尾](Assets/PixelRender/SubpixelTrail.md)使用分代属性贴图，固定方向正交相机通过读取偏移保持历史位置；与表现时钟独立，合成只保护本体实际占用像素，不保护描边或邻域。
+[独立次级像素拖尾](Assets/PixelRender/SubpixelTrail.md)使用分代属性贴图，固定方向正交相机通过读取偏移保持历史位置；随表现帧发布和到期，合成只保护本体实际占用像素，不保护描边或邻域。
 
 ## 版本记录
 

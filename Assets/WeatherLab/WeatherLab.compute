@@ -1,0 +1,76 @@
+#pragma kernel Seed
+#pragma kernel Advect
+#pragma kernel Divergence
+#pragma kernel Jacobi
+#pragma kernel Project
+#pragma kernel Coverage
+#pragma kernel View
+Texture2D<float4> State;
+SamplerState sampler_State;
+RWTexture2D<float4> Result;
+Texture2D<float> Pressure, Div, Map;
+RWTexture2D<float> Scalar;
+SamplerState sampler_Map;
+float Heading, Clock, Aspect, Pitch, Zoom;
+int MapMode, ShowWind;
+float hash(float3 v){v=frac(v*.1031); v+=dot(v,v.yzx+33.33); return frac((v.x+v.y)*v.z);}
+float noise(float3 p){
+ float3 cell=floor(p),f=frac(p); f=f*f*(3-2*f);
+ float sum=0;
+ [unroll] for(int z=0;z<2;z++) [unroll] for(int y=0;y<2;y++) [unroll] for(int x=0;x<2;x++){
+ float3 d=float3(x,y,z), w=lerp(1-f,f,d); sum+=hash(cell+d)*w.x*w.y*w.z;}return sum;}
+float mask(float2 p,float2 center,float radius){return 1-smoothstep(radius*.55,radius,length(p-center));}
+int2 wrap(int2 p){return (p+128)%128;}
+float2 wind(float2 p){float2 d=p-float2(.55,.53);return float2(cos(Heading),sin(Heading))*.24+float2(-d.y,d.x)*23*exp(-dot(d,d)*65);}
+[numthreads(8,8,1)] void Seed(uint2 id:SV_DispatchThreadID){
+ float2 p=(id+.5)/128.;Result[id]=float4(wind(p),noise(float3(p*7,2)),0);}
+[numthreads(8,8,1)] void Advect(uint2 id:SV_DispatchThreadID){
+ float2 p=(id+.5)/128.;float4 old=State.SampleLevel(sampler_State,p-State[id].xy/128.,0);
+ old.xy=lerp(old.xy,wind(p),.085);old.z=lerp(old.z,1,.14*mask(p,float2(.72,.59),.15));
+ old.z*=1-.2*mask(p,float2(.32,.46),.14); Result[id]=old;}
+[numthreads(8,8,1)] void Divergence(int2 id:SV_DispatchThreadID){
+ Scalar[id]=State[id].x-State[wrap(id-int2(1,0))].x+State[id].y-State[wrap(id-int2(0,1))].y;}
+[numthreads(8,8,1)] void Jacobi(int2 id:SV_DispatchThreadID){
+ Scalar[id]=(Pressure[wrap(id+int2(1,0))]+Pressure[wrap(id-int2(1,0))]+Pressure[wrap(id+int2(0,1))]+Pressure[wrap(id-int2(0,1))]-Div[id])*.25;}
+[numthreads(8,8,1)] void Project(int2 id:SV_DispatchThreadID){
+ float4 v=State[id]; v.xy-=float2(Pressure[wrap(id+int2(1,0))],Pressure[wrap(id+int2(0,1))])-Pressure[id];Result[id]=v;}
+[numthreads(8,8,1)] void Coverage(uint2 id:SV_DispatchThreadID){
+ uint width,height;Scalar.GetDimensions(width,height);float2 p=(id+.5)/float2(width,height);
+ float amount=State.SampleLevel(sampler_State,p,0).z;
+ Scalar[id]=saturate(amount+(noise(float3(p*75-Clock*.1,1))-.5)*.14*4*amount*(1-amount));}
+[numthreads(8,8,1)] void View(uint2 id:SV_DispatchThreadID){
+ uint width,height;Result.GetDimensions(width,height);if(id.x>=width||id.y>=height)return;
+ float2 uv=(id+.5)/float2(width,height);
+ float2 screen=(uv-.5)*float2(Aspect,1);
+ float2 p=.5+screen/max(1.,Aspect)/Zoom;
+ float3 sea=float3(.07,.18,.23), color=sea;
+ if(MapMode){
+ if(all(p>=0)&&all(p<=1)){
+ float c=Map.SampleLevel(sampler_Map,p,0);color=lerp(sea,float3(.92,.94,.95),c);
+ if(ShowWind){float2 grid=p*28,cell=frac(grid)-.5;
+ float2 v=State.SampleLevel(sampler_State,(floor(grid)+.5)/28,0).xy;
+ float2 dir=v/max(.001,length(v));float along=dot(cell,dir),side=abs(dot(cell,float2(-dir.y,dir.x)));
+ if((side<.026&&abs(along)<.28)||(along>.09&&along<.28&&abs(side-(.28-along)*.7)<.027))color=float3(.1,.92,.7);}}}
+ else{
+ float sn=sin(Pitch),cs=cos(Pitch);
+ float3 origin=float3(.5,.055,.5)+float3(0,sn,-cs)*(.75/Zoom);
+ float3 ray=normalize(float3(0,-sn,cs)+.76*(screen.x*float3(1,0,0)+screen.y*float3(0,cs,sn)));
+ float nearT=max(0.,(.14-origin.y)/ray.y),farT=(0-origin.y)/ray.y;
+ float stride=(farT-nearT)/40,trans=1;color=0;
+ [loop] for(int layer=0;layer<40;layer++){
+ float3 pos=origin+ray*(nearT+(layer+.5)*stride);if(any(pos.xz<0)||any(pos.xz>1))continue;
+ float c=Map.SampleLevel(sampler_Map,pos.xz,0);
+ float2 radial=pos.xz-float2(.55,.53);float tower=exp(-dot(radial,radial)*220);
+ float2 axis=float2(cos(Heading),sin(Heading));float2 shift=radial-axis*.065;
+ float2 ellipse=float2(dot(shift,axis)*7,dot(shift,float2(-axis.y,axis.x))*15);
+ float cap=exp(-dot(ellipse,ellipse)*2);
+ float turn=Clock*.42*tower+pos.y*8;float2 spin=float2(dot(radial,float2(cos(turn),sin(turn))),dot(radial,float2(-sin(turn),cos(turn))));
+ float rough=noise(float3(spin*58,pos.y*72-Clock*.12));
+ float top=.008+.042*c+.072*tower+(rough-.5)*.022;
+ float band=(pos.y-.108)/.011;
+ float density=c*saturate((top-pos.y)*95)+cap*exp(-band*band)*rough;
+ float opacity=1-exp(-density*stride*95);
+ float light=.38+.55*exp(-max(top-pos.y,0)*54)+.15*(rough-.5);
+ color+=trans*opacity*light*float3(.92,.96,1);trans*=1-opacity;if(trans<.012)break;}
+ color+=trans*sea;}
+ Result[id]=float4(color,1);}

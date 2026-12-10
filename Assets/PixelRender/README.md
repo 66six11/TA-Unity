@@ -9,7 +9,9 @@
 打开 `PixelRenderDemo.unity`，在 Game 视图查看（编辑状态和 Play 均可）。
 菜单：`Tools > TA > Pixel Render > Open Demo`；`Build Demo` 重建场景及预览，会覆盖本目录的生成资源。
 
-当前 Game 管线：场景 → 整数倍率的表面信息 MRT → 延迟卡通直接光 → SSGI → 合成与四方向连接式描边 → 整数倍放大。组件默认输出 320×180，3 倍信息图为 960×540；示例场景保留当前输出尺寸。窗口小于原始分辨率时缩小适配。固定 16:9，关闭 MSAA。
+当前 Game 管线：场景 → 整数倍率的表面信息 MRT → 延迟卡通直接光 → SSGI → 合成与四方向描边 → 屏幕整数倍放大 → Unity URP Bloom/色调映射。`Follow Viewport` 默认开启：场景相机 aspect（及 Gizmo）、像素缓冲和显示相机统一跟随 Game viewport。`Vertical Resolution` 是目标像素密度；先按 viewport 高度选择最接近的整数放大倍率，再计算实际缓冲宽高。保持垂直正交范围/FOV，宽窗口增加水平取景，窄窗口减少水平取景；捕获投影只扩展不足一个输出像素的边缘供屏幕裁剪，避免整数倍放大改变构图。像素在两个方向使用相同倍率。关闭 `Follow Viewport` 可用于固定 16:9 离线验证。关闭 MSAA 和显示相机抗锯齿。
+
+生成的 Pixel display 相机从当前 URP Asset 的 Renderer List 选择专用 `PixelDisplayRenderer`。PC 和 Mobile URP Asset 均已注册该 Renderer，普通相机和 Scene 视图仍使用各自的默认 Renderer。屏幕后处理由专用 Renderer 上的 `PixelScreenFeature` 执行，在后处理前 Point 读取 HDR 像素输出；Bloom 在屏幕分辨率生成平滑光晕。菜单 `Tools/TA/Pixel Render/Enable Screen Bloom` 为当前 URP Asset 注册专用 Renderer 并配置 `Resources/PixelScreenBloom.asset`；该 Profile 只在显示相机渲染期间启用，不给 Scene 视图或其他相机施加额外泛光。该输出路径需要 URP render scale 1；设置工具不会修改共享管线的 render scale。原始像素图仍可从 `PixelCamera.Output` 读取。屏幕测试请求为 `Library/PixelScreen.validate-request`，报告为 `Library/PixelScreen-validation.txt`。
 
 选中 Pixel Camera，在 PixelCamera 组件中设置 `informationScale`（信息缓冲整数倍率，默认 3）、`verticalResolution`（最终像素高度）和 `view`（调试通道）。信息缓冲宽高严格等于输出宽高乘倍率；例如输出 228×128，3 倍信息图为 684×384。Outlined 为描边合成；Albedo、WorldNormal、LinearDepth、Coverage 查看原始表面信息；OutlineMask 查看二值线条；Connectivity 查看连通比例（红）和参与描边的邻居比例（绿）。区域优化尚未接入。Scene 视图及旧静帧实验仍使用原 Toon 光照，不能拿它们当作当前信息缓冲。
 
@@ -34,7 +36,7 @@
 
 ## 信息缓冲约定
 
-独立次级像素见 [SubpixelTrail.md](SubpixelTrail.md)：PixelSubpixelTrail 管理分代属性贴图、相机平移读取偏移和寿命，PixelTrailEmitter 选择来源物体。表现时钟仅负责姿态保持，见 [RigidAnimation.md](RigidAnimation.md)；两者可单独启用、设置不同频率。示例相机及两个演示方块已接入。
+独立次级像素见 [SubpixelTrail.md](SubpixelTrail.md)：PixelSubpixelTrail 管理分代属性贴图、相机平移读取偏移和寿命，PixelTrailEmitter 选择来源物体。表现时钟仅负责姿态保持，见 [RigidAnimation.md](RigidAnimation.md)；时钟运行时拖尾按表现帧发布和到期，时钟关闭时使用拖尾自己的频率。示例相机及两个演示方块已接入。
 
 | 属性 | 格式 | 数据 |
 |---|---|---|
@@ -45,11 +47,13 @@
 
 背景四个缓冲均清零。法线调试映射为 `N*0.5+0.5`；深度调试按相机 near/far 映射灰度。下游应先检查覆盖遮罩，再解释法线与深度。深度重建位置还需要相机矩阵和投影约定。
 
-`PixelSurface` Pass 一次几何绘制同时写入四张纹理，共享硬件深度测试。当前采集支持本示例 Toon 材质及普通 MeshRenderer，不采集纹理、透明、裁剪或自定义顶点变形；缺少该 Pass 的材质会跳过，`UnsupportedMaterials` 计数可供诊断。按组件的 `captureLayers`（默认第 29 层）和所属场景筛选对象；相机自身 Culling Mask 在启用期间为 Nothing，避免前向着色重复绘制。后续接区域处理时应保留表面边界，不能直接跨物体平均属性。
+`PixelSurface` Pass 一次几何绘制同时写入五张纹理（含烘焙间接漫反射），共享硬件深度测试。当前采集支持本示例 Toon 材质及普通 MeshRenderer，不透明采集读取基础纹理，支持带 `PixelSurface` Pass 的材质；缺少该 Pass 的材质会跳过，`UnsupportedMaterials` 计数可供诊断。按组件的 `captureLayers`（默认第 29 层）和所属场景筛选对象；相机自身 Culling Mask 在启用期间为 Nothing，避免前向着色重复绘制。后续接区域处理时应保留表面边界，不能直接跨物体平均属性。
 
 这是独立示例采集路径：相机只驱动帧时序，在相机完成后执行自有 CommandBuffer；不切换项目 URP 渲染路径。每帧枚举本场景的 Renderer，后续规模化时应缓存和更新绘制列表。常规帧不进行 CPU 回读。
 
 ## 验证与导出
+
+透明材质使用 `TA/PixelRender/Transparent`，由 `Tint and opacity` 的 A 通道和纹理 Alpha 控制覆盖率。把物体放进像素相机的 Capture Layers。它在像素分辨率按队列和物体深度排序，与不透明结果混合后参与明度量化或 LUT。普通透明材质支持染色与自发光。Pixel Glass 另外使用 IOR 对应的 Fresnel、粗糙度控制的环境反射和 GGX 直接高光。Glass Roughness 同时控制反射模糊和透射背景的模糊，透射半径最高为 8 个像素。玻璃使用四邻域眼空间深度差识别边缘，阈值由 Edge Depth Threshold 控制，边缘落在靠近相机的一侧。与不透明物体接触时，玻璃使用遮挡后保留的深度识别接缝。仅深度间隔小于阈值的遮挡会产生接触边缘。边缘从折射背景取色，可亮、可暗，也可融入背景。材质的 Edge Refraction Distance 和 Edge Reflection Boost 分别控制边缘折射和反射。透明物体相交时按物体排序，折射读取透明绘制前的画面。
 
 菜单 `Tools > TA > Pixel Render > Validate Surface Buffers` 在独立预览场景验证 Shader、法线长度、覆盖一致性、深度范围、光源变化不影响基本色，以及尺寸变化、释放和重新启用。报告为 `Library/PixelBuffers-validation.txt`。`Preview/Buffers` 输出四张可视化 PNG 和三张线性浮点 EXR；PNG 仅作调试，后续计算读取运行时缓冲或 EXR。
 

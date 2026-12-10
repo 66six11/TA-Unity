@@ -41,8 +41,8 @@ namespace TA.PixelRender.Editor
             {
                 var go=new GameObject("Alignment fixture camera");go.SetActive(false);SceneManager.MoveGameObjectToScene(go,scene);
                 var camera=go.AddComponent<Camera>();camera.orthographic=true;camera.orthographicSize=3;camera.nearClipPlane=.1f;camera.farClipPlane=30;
-                var pixel=go.AddComponent<PixelCamera>();pixel.verticalResolution=64;pixel.informationScale=3;
-                var lighting=go.AddComponent<PixelToonLighting>();lighting.ambientIntensity=0;lighting.connectivityAA=true;
+                var pixel=go.AddComponent<PixelCamera>();pixel.followViewport=false;pixel.verticalResolution=64;pixel.informationScale=3;
+                var lighting=go.AddComponent<PixelToonLighting>();lighting.giIntensity=0;lighting.connectivityAA=true;
                 var gi=go.AddComponent<PixelScreenSpaceGI>();gi.giHeight=32;gi.rayCount=16;gi.raySteps=64;gi.radius=8;
                 material=new Material(Shader.Find("TA/PixelRender/Toon"));material.SetColor("_BaseColor",new Color(.7f,.5f,.3f));material.SetColor("_EmissionColor",new Color(.12f,.06f,.02f));
                 Cube(scene,material,new Vector3(0,0,1),new Vector3(1.5f,1.5f,1.5f));

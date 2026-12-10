@@ -1,0 +1,670 @@
+#pragma kernel SampleCloud
+#pragma kernel SamplePhotonCloud
+#pragma kernel ResetOutput
+#pragma kernel RegularCells
+#pragma kernel TransitionCells
+#pragma kernel ClearUnused
+#pragma kernel WriteShellArguments
+#pragma kernel BuildSpacetimeCells
+#pragma kernel WriteSpacetimeDispatch
+#pragma kernel SliceSpacetimeCells
+#pragma kernel MarchTetrahedralCells
+#pragma kernel WriteBccVertices
+#pragma kernel MarchBccTetrahedra
+#pragma kernel DiamondHexahedra
+#pragma kernel DiamondTetrahedra
+#pragma kernel DiamondTetrahedralVertices
+#pragma kernel ClassifyDiamondRefresh
+#pragma kernel SamplePaperCloud
+#pragma kernel DeformPaperCloud
+
+int3 _GridSize;
+int3 _Origin;
+int _ChunkSize;
+int _Shape;
+int _Step;
+int _Cells;
+int _CellsY;
+int _Face;
+uint _TransitionMask;
+uint _Capacity;
+float _Spacing;
+float _TimePhase;
+float _Coverage;
+float _Detail;
+float3 _Wind;
+
+float4 _PhotonProfile;
+float4 _PhotonOffset;
+float4 _PhotonVertical;
+int _PhotonLayers;
+float4 _CongestusProfile;
+float4 _CongestusSpace;
+float4 _CongestusWind;
+float _CongestusBlend;
+float _CongestusDetail;
+float _PhotonIsoDensity;
+float _PhotonDeck;
+float _PhotonDeckRelief;
+float4 _MiddleProfile;
+float4 _MiddleCoverage;
+float4x4 _WeatherLocalToWorld;
+float4 _WorldWeather;
+float _Convection;
+float _PhotonErosion;
+Texture2D<float4> _PhotonMap;
+Texture3D<float> _PhotonBubbly;
+Texture3D<float> _PhotonSwirley;
+SamplerState sampler_PhotonMap;
+SamplerState sampler_PhotonBubbly;
+SamplerState sampler_PhotonSwirley;
+
+RWTexture3D<float> _Density;
+Texture3D<float> _Field;
+SamplerState sampler_Field;
+StructuredBuffer<uint> _Cases;
+RWStructuredBuffer<uint> _Counter;
+RWByteAddressBuffer _Vertices;
+RWByteAddressBuffer _Indices;
+RWByteAddressBuffer _ShellArguments;
+uint _ShellInstanceCount;
+
+uint Address(int3 p)
+{
+    return p.x + _GridSize.x * (p.y + _GridSize.y * p.z);
+}
+
+float3 LocalPosition(float3 p)
+{
+    return (p - (_GridSize - 1) * 0.5) * _Spacing;
+}
+
+float Hash(int3 p)
+{
+    uint3 n = asuint(p);
+    uint h = n.x * 1597334677u ^ n.y * 3812015801u ^ n.z * 2798796415u;
+    h ^= h >> 16;
+    h *= 2246822519u;
+    return (h >> 8) * (1.0 / 16777216.0);
+}
+
+float Noise(float3 p)
+{
+    int3 i = (int3)floor(p);
+    float3 f = frac(p);
+    f = f * f * (3 - 2 * f);
+    float a = lerp(Hash(i), Hash(i + int3(1, 0, 0)), f.x);
+    float b = lerp(Hash(i + int3(0, 1, 0)), Hash(i + int3(1, 1, 0)), f.x);
+    float c = lerp(Hash(i + int3(0, 0, 1)), Hash(i + int3(1, 0, 1)), f.x);
+    float d = lerp(Hash(i + int3(0, 1, 1)), Hash(i + 1), f.x);
+    return lerp(lerp(a, b, f.y), lerp(c, d, f.y), f.z);
+}
+
+float Puff(float3 p, float3 center, float3 radius)
+{
+    return (length((p - center) / radius) - 1) * radius.y;
+}
+
+float Merge(float a, float b, float width)
+{
+    float h = saturate(0.5 + 0.5 * (b - a) / width);
+    return lerp(b, a, h) - width * h * (1 - h);
+}
+
+float Cumulus(float3 p)
+{
+    float cloud = Puff(p, float3(-1, -0.6, 1), float3(15, 3.3, 6));
+    cloud = Merge(cloud, Puff(p, float3(-8, 1.1, 0), float3(6, 4.4, 5)), 1.6);
+    cloud = Merge(cloud, Puff(p, float3(-2, 1.8, 2), float3(6, 4.7, 5.5)), 1.8);
+    cloud = Merge(cloud, Puff(p, float3(4, 0.5, 1), float3(5.5, 3.8, 5)), 1.6);
+    cloud = Merge(cloud, Puff(p, float3(10, -0.9, 3), float3(7, 2.6, 4.6)), 1.4);
+    cloud = Merge(cloud, Puff(p, float3(-12, -1.3, 4), float3(6, 2.4, 4)), 1.2);
+    cloud = Merge(cloud, Puff(p, float3(10, -2.5, -11), float3(8, 2, 3.2)), 0.9);
+    cloud = Merge(cloud, Puff(p, float3(7, -1.3, -10), float3(4, 2.1, 2.8)), 0.9);
+    cloud = Merge(cloud, Puff(p, float3(-12, -1.7, -12), float3(6, 2, 3)), 1.0);
+    cloud = Merge(cloud, Puff(p, float3(-16, -0.6, -11), float3(3.5, 2.2, 3)), 0.9);
+    cloud = Merge(cloud, Puff(p, float3(9, 0, 14), float3(7.5, 2.5, 3.5)), 1.0);
+
+    return cloud;
+}
+
+float Layer(float3 p, float3 advected)
+{
+    // The weather field opens horizontal gaps and raises the tops of thicker patches.
+    float2 horizontal = advected.xz;
+    float2 distortion = float2(Noise(float3(horizontal * 0.043, 19)),
+        Noise(float3(horizontal * 0.043, 47))) - 0.5;
+    float2 warped = horizontal + distortion * 19;
+    float coverage = 0.58 * Noise(float3(warped * 0.049, 31))
+                   + 0.29 * Noise(float3(warped * 0.106, 107))
+                   + 0.13 * Noise(float3(warped * 0.23, 19));
+    float column = (0.48 - coverage) * 19;
+    float baseHeight = -2.2 + (Noise(float3(horizontal * 0.037, 15)) - 0.5) * 1.6;
+    float topHeight = 0.9 + 4.2 * saturate((coverage - 0.43) * 2.8)
+                    + (Noise(float3(warped * 0.14, 7)) - 0.5) * 1.7;
+    float slab = max(baseHeight - p.y, p.y - topHeight);
+    return -Merge(-slab, -column, 2.3);
+}
+
+float3 ShapePosition(uint3 id)
+{
+    return ((float3)id - (_GridSize - 1) * 0.5) * (16.0 / _ChunkSize);
+}
+
+float CloseVolume(float field, float3 position, float3 halfExtent)
+{
+    float3 inside = halfExtent - float3(1, 0.4, 1) - abs(position);
+    return max(field, -min(inside.x, min(inside.y, inside.z)));
+}
+
+[numthreads(4, 4, 4)]
+void SampleCloud(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id >= (uint3)_GridSize)) return;
+
+    // Shape coordinates stay the same when the voxel resolution changes.
+    float3 halfExtent = (_GridSize - 1) * (8.0 / _ChunkSize);
+    float3 p = ShapePosition(id);
+    float3 q = p - _Wind * _TimePhase;
+    float cloud = _Shape == 0 ? Cumulus(p) : Layer(p, q);
+    float edge = min(halfExtent.x - abs(p.x), halfExtent.z - abs(p.z));
+    if (_Shape != 0) cloud += (1 - smoothstep(1, 10, edge)) * 9.0;
+    float turbulence = (Noise(q * 0.29) - 0.5) * 3.0
+                     + (Noise(q * 0.64 + 31) - 0.5) * 1.25
+                     + (Noise(q * 1.26 + 73) - 0.5) * 0.45;
+    cloud += _Detail * turbulence - _Coverage;
+
+    // Close the isosurface inside the finite field, including at high coverage.
+    _Density[id] = CloseVolume(cloud, p, halfExtent);
+}
+
+float _PaperFilterRadius;
+float _PaperTimeDelta;
+uint _PaperVertexCount;
+Texture3D<float> _PaperReference;
+Texture3D<float> _PaperCurrent;
+SamplerState sampler_PaperReference;
+SamplerState sampler_PaperCurrent;
+
+struct PaperRestVertex
+{
+    float3 position;
+    float3 normal;
+};
+StructuredBuffer<PaperRestVertex> _PaperRestVertices;
+
+float PaperBand(float3 p, float frequency, float phase, float amplitude)
+{
+    float fr = frequency * _PaperFilterRadius;
+    return (Noise(p * frequency + phase) - 0.5) * amplitude * exp(-fr * fr);
+}
+
+[numthreads(4, 4, 4)]
+void SamplePaperCloud(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id >= (uint3)_GridSize)) return;
+    float3 halfExtent = (_GridSize - 1) * (8.0 / _ChunkSize);
+    float3 p = ShapePosition(id);
+    float3 displacement = _Wind * _TimePhase;
+    float cloud = Layer(p, p - displacement);
+    float edge = min(halfExtent.x - abs(p.x), halfExtent.z - abs(p.z));
+    cloud += (1 - smoothstep(1, 10, edge)) * 9.0;
+    float3 turbulence = p - displacement * 1.8;
+    cloud += _Detail * (PaperBand(turbulence, 0.29, 0, 3.0)
+                      + PaperBand(turbulence, 0.64, 31, 1.25)
+                      + PaperBand(turbulence, 1.26, 73, 0.45)) - _Coverage;
+    _Density[id] = CloseVolume(cloud, p, halfExtent);
+}
+
+float PaperValue(Texture3D<float> field, SamplerState fieldSampler, float3 grid)
+{
+    return field.SampleLevel(fieldSampler, (grid + 0.5) / _GridSize, 0);
+}
+
+float3 PaperGradient(Texture3D<float> field, SamplerState fieldSampler, float3 grid)
+{
+    float3 dx = float3(0.5, 0, 0);
+    float3 dy = float3(0, 0.5, 0);
+    float3 dz = float3(0, 0, 0.5);
+    return float3(
+        PaperValue(field, fieldSampler, grid + dx) - PaperValue(field, fieldSampler, grid - dx),
+        PaperValue(field, fieldSampler, grid + dy) - PaperValue(field, fieldSampler, grid - dy),
+        PaperValue(field, fieldSampler, grid + dz) - PaperValue(field, fieldSampler, grid - dz));
+}
+
+[numthreads(64, 1, 1)]
+void DeformPaperCloud(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= _PaperVertexCount) return;
+    PaperRestVertex rest = _PaperRestVertices[id.x];
+    float3 reference = rest.position / _Spacing + (_GridSize - 1) * 0.5;
+    float3 current = reference + float3(_Wind.x, 0, _Wind.z) * (_PaperTimeDelta * _ChunkSize / 16.0);
+    float target = PaperValue(_PaperReference, sampler_PaperReference, reference);
+    float3 gradient = PaperGradient(_PaperCurrent, sampler_PaperCurrent, current);
+    float3 direction = gradient * rsqrt(max(dot(gradient, gradient), 1e-8));
+    // Track the density difference relative to the CPU surface instead of snapping
+    // its smoothed vertices to the sampled texture's zero contour.
+    float correction = (PaperValue(_PaperCurrent, sampler_PaperCurrent, current) - target) /
+        max(length(gradient), 0.1);
+    current -= direction * clamp(correction, -0.75, 0.75);
+    float3 liveNormal = PaperGradient(_PaperCurrent, sampler_PaperCurrent, current);
+    float3 oldNormal = PaperGradient(_PaperReference, sampler_PaperReference, reference);
+    float3 normal = rest.normal + liveNormal * rsqrt(max(dot(liveNormal, liveNormal), 1e-8))
+        - oldNormal * rsqrt(max(dot(oldNormal, oldNormal), 1e-8));
+    uint offset = id.x * 24;
+    _Vertices.Store3(offset, asuint(LocalPosition(current)));
+    _Vertices.Store3(offset + 12, asuint(normal * rsqrt(max(dot(normal, normal), 1e-8))));
+}
+
+float Dampen(float value)
+{
+    value = saturate(value);
+    return value * (2 - value);
+}
+
+// Low cloud shaping adapted from the project's Photon v1.4 demo by SixthSurge.
+// The coverage map, Bubbly and Swirley textures are shared with PhotonCloudShapes.
+float PhotonLowCloud(float altitude, float thickness, float3 advected)
+{
+    if (altitude <= 0 || altitude >= thickness + _PhotonDeckRelief || _PhotonProfile.x <= 0) return 0;
+
+    float2 horizontal = advected.xz * 380 + _PhotonOffset.xy;
+    float region = _PhotonMap.SampleLevel(sampler_PhotonMap, horizontal * (0.000002 / _PhotonProfile.z), 0).r;
+    float pattern = _PhotonMap.SampleLevel(sampler_PhotonMap, horizontal * (0.000027 / _PhotonProfile.z), 0).a;
+    float relief = smoothstep(0.30, 0.75, pattern) * _PhotonDeckRelief;
+    float h = altitude / (thickness + relief);
+    if (h >= 1) return 0;
+    float low = max(0, _PhotonProfile.x - 0.25);
+    float high = min(1, _PhotonProfile.x * 1.3);
+    float coverage = lerp(low, high, region);
+    float cumulus = saturate((pattern - 1 + coverage) / max(coverage, 0.0001));
+    float stratus = smoothstep(0.9 - low, 1, 2 * region * high) * (0.5 + saturate((pattern - 0.3) / 0.3));
+    float blend = _PhotonProfile.y;
+    float density = lerp(cumulus, stratus / (1 + stratus), blend);
+    // Overcast deck term from the project's PhotonWeatherSky preset.
+    density += _PhotonDeck * (0.55 + 0.45 * pattern);
+
+    float deck = Dampen(saturate(2 * h) * saturate(h / 0.1) * saturate((1 - h) / 0.6));
+    density *= lerp(1, deck, blend);
+    density = (density - smoothstep(0.2, 1, h) * (0.6 - 0.3 * blend)) * smoothstep(0, 0.2, h);
+    if (density <= 0) return 0;
+
+    // Larger noise wavelengths keep the sculpting visible in the coarser mesh.
+    float3 noise = float3(advected.x, advected.y * 0.78, advected.z);
+    float bubbly = _PhotonBubbly.SampleLevel(sampler_PhotonBubbly, noise * 0.037, 0);
+    float swirley = _PhotonSwirley.SampleLevel(sampler_PhotonSwirley, noise * 0.096, 0);
+    float lowerDetail = 0.6 + 0.2 * smoothstep(0.85, 1, 1 - h) - 0.35 * smoothstep(0.05, 0.5, h);
+    density -= _PhotonErosion * 0.65 * bubbly * bubbly * Dampen(1 - density);
+    density -= _PhotonErosion * lowerDetail * swirley * swirley * Dampen(1 - density);
+
+    density = max(0, density);
+    float sharpen = lerp(1, 5, h);
+    return density * (1 + sharpen) / (1 + density * sharpen)
+        * (0.1 + 0.9 * smoothstep(0.2, 0.7, h)) * smoothstep(0, 0.1, 1 - h);
+}
+
+float PhotonDensity(float3 p, float3 advected)
+{
+    return PhotonLowCloud(p.y - _PhotonVertical.x, 12 * _PhotonProfile.w * _PhotonVertical.y, advected);
+}
+
+// Photon include/sky/clouds/cumulus_congestus.glsl (SixthSurge).
+// Sample the source density in a fixed patch of the original distance band.
+float PhotonCongestusShape(float3 location, float height, float blend, float region);
+
+float PhotonCongestusDensity(float3 p)
+{
+    const float planetRadius = 6371000;
+    float3 location = p * _CongestusSpace.x;
+    location.xz += _CongestusSpace.zw;
+    location.y += _CongestusSpace.y;
+    float radialDistance = length(location.xz);
+    float range = saturate((radialDistance - 30000) / 20000);
+    if (range == 0 || range == 1 || _CongestusBlend <= 0) return 0;
+
+    float radialY = planetRadius + location.y;
+    float curvature = dot(location.xz, location.xz)
+        / (sqrt(radialY * radialY + radialDistance * radialDistance) + radialY);
+    float height = (location.y + curvature - _CongestusProfile.x) / _CongestusProfile.y;
+    return PhotonCongestusShape(float3(location.x, radialY, location.z), height,
+        _CongestusBlend, 4 * range * (1 - range));
+}
+
+float PhotonCongestusShape(float3 location, float height, float blend, float region)
+{
+    if (height <= 0 || height >= 1 || blend <= 0 || region <= 0) return 0;
+
+    float heightSquared = height * height;
+    float2 wind = _CongestusWind.xy;
+    float2 coveragePosition = location.xz + _PhotonOffset.xy + wind * (_TimePhase + 50 * heightSquared);
+    float pattern = _PhotonMap.SampleLevel(sampler_PhotonMap,
+        coveragePosition * (0.000003 / _CongestusProfile.w), 0).a;
+    float threshold = 0.75 - 0.15 * saturate(blend * _CongestusProfile.z);
+    float footprint = saturate((sqrt(pattern) - threshold) / (1 - threshold));
+    float density = 1.5 * footprint * footprint;
+
+    float top = saturate((height - 0.3) / 0.7);
+    density -= top * top * (1 - 0.2 * blend);
+    density *= smoothstep(0, 0.1, height) * smoothstep(0, 0.1, 1 - height);
+    density *= region * saturate(blend / 0.3);
+    if (density <= 0) return 0;
+
+    float2 travel = wind * _TimePhase;
+    float3 erosionPosition = location;
+    float3 travelXZ = float3(travel.x, 0, travel.y);
+    float swirley0 = _PhotonSwirley.SampleLevel(sampler_PhotonSwirley,
+        (erosionPosition + travelXZ * 0.2) * 0.00005, 0);
+    float swirley1 = _PhotonSwirley.SampleLevel(sampler_PhotonSwirley,
+        (erosionPosition + travelXZ * 0.4) * 0.00023, 0);
+    float detailFade = 0.8 + 0.2 * smoothstep(0.85, 1, 1 - height) - 0.35 * smoothstep(0.05, 0.5, height);
+    float thin = saturate(1 - density);
+    density -= 7 * _CongestusDetail * thin * thin * swirley0 * swirley0 * swirley0 * heightSquared;
+    density -= 0.2 * _CongestusDetail * swirley1 * swirley1
+        * Dampen(1 - density) * Dampen(Dampen(detailFade + 0.5 * heightSquared));
+
+    density = saturate(density);
+    float lift = lerp(2, 10, height);
+    float baseFade = saturate(2 * height);
+    return density * (1 + lift) / (1 + density * lift) * baseFade * baseFade;
+}
+
+// Photon include/sky/clouds/altocumulus.glsl (SixthSurge).
+float PhotonMiddleDensity(float3 p)
+{
+    const float planetRadius = 6371000;
+    float3 location = p * _CongestusSpace.x;
+    location.xz += _CongestusSpace.zw;
+    location.y += _CongestusSpace.y;
+    float radialY = planetRadius + location.y;
+    float distanceSquared = dot(location.xz, location.xz);
+    float altitude = location.y + distanceSquared / (sqrt(radialY * radialY + distanceSquared) + radialY);
+    float rise = altitude - _MiddleProfile.x;
+    if (rise <= 0 || rise >= _MiddleProfile.y || _MiddleCoverage.y <= 0) return 0;
+
+    float thicknessScale = lerp(0.5, 1, smoothstep(0.4, 0.6, _MiddleCoverage.y));
+    float h = 0.8 * rise / (_MiddleProfile.y * thicknessScale);
+    float2 travel = float2(0.5, 0.8660254) * (25 * _TimePhase);
+    float2 horizontal = (location.xz + travel + _PhotonOffset.xy) / _MiddleProfile.z;
+
+    float regional = _PhotonMap.SampleLevel(sampler_PhotonMap, horizontal * 0.000005 + 0.01, 0).r;
+    float2 pattern = _PhotonMap.SampleLevel(sampler_PhotonMap, horizontal * 0.000047 + 0.3, 0).ar;
+    float detail = _PhotonMap.SampleLevel(sampler_PhotonMap, horizontal * 0.0001 + 0.6, 0).a;
+
+    float coverage = lerp(_MiddleCoverage.x, _MiddleCoverage.y, Dampen(regional));
+    float threshold = (1 - coverage) * (1 - coverage);
+    float cumulus = saturate((pattern.x - threshold) / max(1 - threshold, 1e-5));
+    cumulus -= 1.9 * (1 - detail) * (1 - detail) * Dampen(1 - cumulus);
+    cumulus = (cumulus - smoothstep(0.2, 1, h) * 0.6) * smoothstep(0, 0.2, h);
+
+    float lowThreshold = 0.9 - _MiddleCoverage.x;
+    float deck = smoothstep(lowThreshold, 1, 2 * regional * _MiddleCoverage.y);
+    deck *= 0.5 + saturate((pattern.x - 0.3) / 0.3);
+    deck *= 0.5 + saturate((pattern.y - 0.3) / 0.4);
+    deck /= 1 + deck;
+    deck *= Dampen(saturate(2 * h) * saturate(h / 0.1) * saturate((1 - h) / 0.6));
+
+    float blend = _MiddleCoverage.z;
+    float density = lerp(cumulus, deck, blend);
+    if (density <= 0) return 0;
+
+    float2 erosionXZ = location.xz + travel * 1.2;
+    float3 erosion = float3(erosionXZ.x, radialY, erosionXZ.y);
+    float worley = _PhotonSwirley.SampleLevel(sampler_PhotonSwirley, erosion * 0.003, 0);
+    density -= 0.2 * _MiddleProfile.w * worley * worley * Dampen(1 - density) * (1 - 0.85 * blend);
+    density = max(0, density);
+    float lift = lerp(lerp(3, 2, blend), lerp(14, 7, blend), h);
+    return density * (1 + lift) / (1 + density * lift) * (0.1 + 0.9 * smoothstep(0.2, 0.7, h));
+}
+
+float PhotonWorldCloud(float3 p)
+{
+    float scale = _ChunkSize / 16.0;
+    float3 world = mul(_WeatherLocalToWorld, float4(p * scale, 1)).xyz;
+    float2 weatherXZ = world.xz / _WorldWeather.x;
+
+    // Weather regions stay fixed in map space while cloud detail drifts.
+    float region = 0.68 * Noise(float3(weatherXZ, 12.7))
+                 + 0.24 * Noise(float3(weatherXZ * 2.1, 19.4))
+                 + 0.08 * Noise(float3(weatherXZ * 4.7, 2.2));
+    float thickPatch = smoothstep(0.30, 0.68, region);
+    float coreY = _WorldWeather.y;
+    float thinDepth = _WorldWeather.z;
+    float depth = thinDepth + _WorldWeather.w * thickPatch;
+    float baseY = coreY - thinDepth * 0.66;
+
+    float3 advected = world / scale - _Wind * _TimePhase;
+    float lowCloud = PhotonLowCloud(p.y - baseY, depth, advected);
+    // The shared interior density plane survives erosion and coarsest sampling.
+    float core = (_PhotonIsoDensity + 0.15)
+        * (1 - smoothstep(thinDepth * 0.13, thinDepth * 0.55, abs(p.y - coreY)));
+    lowCloud = max(lowCloud, core);
+
+    float convectionField = 0.79 * Noise(float3(weatherXZ * 1.05, 31.3))
+                          + 0.21 * Noise(float3(weatherXZ * 2.4, 54));
+    float convectionRegion = smoothstep(0.43, 0.71, convectionField);
+    float3 sourcePosition = world * (_CongestusSpace.x / scale);
+    sourcePosition.xz += _CongestusSpace.zw;
+    sourcePosition.y += 6371000 + _CongestusSpace.y;
+    // Keep the source shaping, with a fixed map mask instead of the viewing ring.
+    float height = (p.y - baseY) * _CongestusSpace.x / _CongestusProfile.y;
+    float highCloud = PhotonCongestusShape(sourcePosition, height, _Convection, convectionRegion);
+    return max(lowCloud, highCloud);
+}
+
+[numthreads(4, 4, 4)]
+void SamplePhotonCloud(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id >= (uint3)_GridSize)) return;
+
+    float3 p = ShapePosition(id);
+    float3 halfExtent = (_GridSize - 1) * (8.0 / _ChunkSize);
+    float3 advected = p - _Wind * _TimePhase;
+    float density = (_PhotonLayers & 1) != 0 ? PhotonDensity(p, advected) : 0;
+    // Union the cloud layers at the isovalue while retaining each layer's shaping.
+    if ((_PhotonLayers & 2) != 0) density = max(density, PhotonCongestusDensity(p));
+    if ((_PhotonLayers & 4) != 0) density = max(density, PhotonMiddleDensity(p));
+    if ((_PhotonLayers & 8) != 0) density = PhotonWorldCloud(p);
+    float edge = min(halfExtent.x - abs(p.x), halfExtent.z - abs(p.z));
+    density *= smoothstep(1, 10, edge);
+    // Transvoxel uses a zero crossing and a negative sign inside the cloud.
+    _Density[id] = CloseVolume((_PhotonIsoDensity - density) * 10, p, halfExtent);
+}
+
+[numthreads(1, 1, 1)]
+void ResetOutput()
+{
+    _Counter[0] = 0;
+}
+
+float Value(int3 p)
+{
+    return _Field.Load(int4(p, 0));
+}
+
+float SampleDensity(float3 p)
+{
+    return _Field.SampleLevel(sampler_Field, (p + 0.5) / _GridSize, 0);
+}
+
+float3 SampleDensityGradient(float3 p)
+{
+    return float3(
+        SampleDensity(p + float3(1, 0, 0)) - SampleDensity(p - float3(1, 0, 0)),
+        SampleDensity(p + float3(0, 1, 0)) - SampleDensity(p - float3(0, 1, 0)),
+        SampleDensity(p + float3(0, 0, 1)) - SampleDensity(p - float3(0, 0, 1)));
+}
+
+float3 Gradient(int3 p)
+{
+    int3 lo = max(p - 1, 0);
+    int3 hi = min(p + 1, _GridSize - 1);
+    return float3(
+        Value(int3(hi.x, p.yz)) - Value(int3(lo.x, p.yz)),
+        Value(int3(p.x, hi.y, p.z)) - Value(int3(p.x, lo.y, p.z)),
+        Value(int3(p.xy, hi.z)) - Value(int3(p.xy, lo.z)));
+}
+
+float3 SecondaryPosition(float3 p, float3 normal)
+{
+    float3 cell = p - _Origin;
+    uint border = (cell.x == 0 ? 1u : 0u) | (cell.x == _ChunkSize ? 2u : 0u)
+                | (cell.z == 0 ? 4u : 0u) | (cell.z == _ChunkSize ? 8u : 0u);
+
+    // Preserve vertices shared with an ordinary neighboring face.
+    if ((border & ~_TransitionMask) != 0) return p;
+    float3 fromMin = saturate(1 - cell / _Step);
+    float3 fromMax = saturate(1 - (_ChunkSize - cell) / _Step);
+    float3 delta = float3(
+        ((_TransitionMask & 1) ? fromMin.x : 0) - ((_TransitionMask & 2) ? fromMax.x : 0), 0,
+        ((_TransitionMask & 4) ? fromMin.z : 0) - ((_TransitionMask & 8) ? fromMax.z : 0));
+    return p + (delta - normal * dot(delta, normal)) * (_Step * 0.25);
+}
+
+void WriteVertex(uint index, int3 a, int3 b, bool secondary, bool transition)
+{
+    // Both blocks must interpolate identical endpoints in identical order.
+    if (Address(a) > Address(b))
+    {
+        int3 other = a;
+        a = b;
+        b = other;
+    }
+    float d0 = Value(a);
+    float d1 = Value(b);
+    float t = d0 / (d0 - d1);
+    float3 p = lerp((float3)a, (float3)b, t);
+    float3 n = lerp(Gradient(a), Gradient(b), t);
+    n *= rsqrt(max(dot(n, n), 1e-12));
+    if (secondary && _TransitionMask != 0) p = SecondaryPosition(p, n);
+    uint offset = index * 28;
+    _Vertices.Store3(offset, asuint(LocalPosition(p)));
+    _Vertices.Store3(offset + 12, asuint(n));
+    _Vertices.Store(offset + 24, transition ? asuint(1.0) : 0u);
+}
+
+uint ReserveTriangles(uint count)
+{
+    uint start;
+    InterlockedAdd(_Counter[0], count, start);
+    return start;
+}
+
+int3 CubeCorner(uint i)
+{
+    return int3(i & 1, (i >> 1) & 1, i >> 2);
+}
+
+[numthreads(4, 4, 4)]
+void RegularCells(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id >= uint3(_Cells, _CellsY, _Cells))) return;
+    int3 cell = _Origin + (int3)id * _Step;
+    uint code = 0;
+    for (uint i = 0; i < 8; i++)
+        code |= (Value(cell + CubeCorner(i) * _Step) < 0 ? 1u : 0u) << i;
+
+    uint row = code * 6;
+    uint count = _Cases[row];
+    if (count == 0) return;
+    uint start = ReserveTriangles(count);
+    for (uint j = 0; j < count && start + j < _Capacity; j++)
+    {
+        uint edges = _Cases[row + 1 + j];
+        uint vertex = (start + j) * 3;
+        for (uint k = 0; k < 3; k++, edges >>= 8)
+            WriteVertex(vertex + k, cell + CubeCorner((edges >> 4) & 15) * _Step,
+                cell + CubeCorner(edges & 15) * _Step, true, false);
+
+        _Indices.Store3(vertex * 4, vertex + uint3(0, 1, 2));
+    }
+}
+
+int3 FacePoint(int2 uv)
+{
+    // The U/V basis has an outward cross product on all four chunk faces.
+    if (_Face == 0) return _Origin + int3(0, uv.y, uv.x);
+    if (_Face == 1) return _Origin + int3(_ChunkSize, uv.y, _ChunkSize - uv.x);
+    if (_Face == 2) return _Origin + int3(_ChunkSize - uv.x, uv.y, 0);
+    return _Origin + int3(uv.x, uv.y, _ChunkSize);
+}
+
+int3 FaceSample(int2 cell, uint i)
+{
+    // Samples 9..12 are coarse copies of fine face corners 0, 2, 6, 8.
+    uint sample = i - 9;
+    int2 uv = i < 9 ? int2(i % 3, i / 3) : int2(sample & 1, sample >> 1) * 2;
+    return FacePoint(cell + uv * (_Step >> 1));
+}
+
+[numthreads(8, 8, 1)]
+void TransitionCells(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id.xy >= uint2(_Cells, _CellsY))) return;
+    int2 cell = (int2)id.xy * _Step;
+    const uint caseOrder[9] = {0, 1, 2, 5, 8, 7, 6, 3, 4};
+    uint code = 0;
+    for (uint i = 0; i < 9; i++)
+        code |= (Value(FaceSample(cell, caseOrder[i])) < 0 ? 1u : 0u) << i;
+
+    uint row = 256 * 6 + code * 13;
+    uint count = _Cases[row];
+    if (count == 0) return;
+    uint start = ReserveTriangles(count);
+    for (uint j = 0; j < count && start + j < _Capacity; j++)
+    {
+        uint edges = _Cases[row + 1 + j];
+        uint vertex = (start + j) * 3;
+        for (uint k = 0; k < 3; k++, edges >>= 8)
+        {
+            uint a = (edges >> 4) & 15;
+            uint b = edges & 15;
+            WriteVertex(vertex + k, FaceSample(cell, a), FaceSample(cell, b), a >= 9, true);
+        }
+        _Indices.Store3(vertex * 4, vertex + uint3(0, 1, 2));
+    }
+}
+
+[numthreads(64, 1, 1)]
+void ClearUnused(uint3 id : SV_DispatchThreadID)
+{
+    uint triangleIndex = _Counter[0] + id.x;
+    if (triangleIndex < _Capacity) _Indices.Store3(triangleIndex * 12, uint3(0, 0, 0));
+}
+
+[numthreads(1, 1, 1)]
+void WriteShellArguments(uint3 id : SV_DispatchThreadID)
+{
+    // Indexed indirect draw: index count, instance count, start index, base vertex, start instance.
+    _ShellArguments.Store4(0, uint4(min(_Counter[0], _Capacity) * 3, _ShellInstanceCount, 0, 0));
+    _ShellArguments.Store(16, 0);
+}
+
+float CrossingWeight(float a, float b) { return a / (a - b); }
+
+uint TakeCorner(inout uint corners)
+{
+    uint corner = firstbitlow(corners);
+    corners &= corners - 1;
+    return corner;
+}
+
+struct SurfaceVertex
+{
+    float3 position;
+    float3 normal;
+};
+
+void StoreSurfaceVertex(uint index, SurfaceVertex vertex, float3 fallback)
+{
+    uint offset = index * 28;
+    float lengthSquared = dot(vertex.normal, vertex.normal);
+    float3 n = lengthSquared > 1e-12 ? vertex.normal * rsqrt(max(lengthSquared, 1e-12)) : fallback;
+    _Vertices.Store3(offset, asuint(LocalPosition(vertex.position)));
+    _Vertices.Store3(offset + 12, asuint(n));
+    _Vertices.Store(offset + 24, 0);
+}
+
+#include "CloudMarchingTetrahedra.hlsl"
+#include "CloudBccTetrahedra.hlsl"
+#include "CloudSpacetime.hlsl"
+#include "CloudDiamondLod.hlsl"

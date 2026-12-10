@@ -56,7 +56,7 @@ namespace TA.PixelRender.Editor
             try
             {
                 var go=new GameObject("Object snap camera");go.SetActive(false);SceneManager.MoveGameObjectToScene(go,scene);var camera=go.AddComponent<Camera>();camera.orthographic=true;camera.orthographicSize=3;go.transform.position=new Vector3(0,0,-6);
-                var pixel=go.AddComponent<PixelCamera>();pixel.verticalResolution=64;pixel.informationScale=3;
+                var pixel=go.AddComponent<PixelCamera>();pixel.followViewport=false;pixel.verticalResolution=64;pixel.informationScale=3;
                 var lightSettings=go.AddComponent<PixelToonLighting>();
                 var root=new GameObject("Actor group");SceneManager.MoveGameObjectToScene(root,scene);var group=root.AddComponent<PixelSnapGroup>();root.transform.rotation=Quaternion.Euler(7,17,9);root.transform.localScale=new Vector3(1.1f,.9f,1.2f);
                 material=new Material(Shader.Find("TA/PixelRender/Toon"));material.SetColor("_BaseColor",new Color(.7f,.4f,.2f));

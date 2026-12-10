@@ -147,7 +147,7 @@ Light:
   m_Enabled: 1
   serializedVersion: 13
   m_Type: 1
-  m_Color: {r: 1, g: 0.99447507, b: 0.9669811, a: 1}
+  m_Color: {r: 0.759434, g: 0.8121608, b: 1, a: 1}
   m_Intensity: 1
   m_Range: 10
   m_SpotAngle: 30
@@ -279,11 +279,11 @@ MonoBehaviour:
   m_EditorClassIdentifier: Assembly-CSharp::TA.PixelCloudLandscape.LandscapeClouds
   cloudTemplate: {fileID: 2100000, guid: d8f57df891cfe0849b4b870037efe366, type: 2}
   pixelHeight: 420
-  cover: 0.53
-  layered: 0.15
-  storm: 0.04
-  cloudBase: 680
-  thickness: 780
+  cover: 0.44
+  layered: 0.05
+  storm: 0
+  cloudBase: 940
+  thickness: 908
   cloudSize: 0.35
   erosion: 1.271
   shadowStrength: 1

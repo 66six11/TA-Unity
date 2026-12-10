@@ -6,17 +6,15 @@ Shader "Hidden/TA/PixelToonLighting"
         ZTest Always ZWrite Off Cull Off
         HLSLINCLUDE
         #include "UnityCG.cginc"
-        sampler2D _AlbedoBuffer,_NormalBuffer,_DepthBuffer,_Emission,_DirectRadiance,_GI,_Connectivity,_AAConnectivity;
-        float4 _InformationSize,_PixelStep,_Ambient,_Background,_OutlineTint;
-        float4 _GITextureSize;
-        float _GIUpsampleSigma;
-        #include "PixelGIUpsample.hlsl"
+        sampler2D _AlbedoBuffer,_NormalBuffer,_DepthBuffer,_Emission,_DirectRadiance,_BakedGI,_Connectivity,_AAConnectivity;
+        samplerCUBE _EnvironmentReflection;
+        float _EnvironmentIntensity,_EnvironmentMaxMip;
+        float4 _InformationSize,_PixelStep,_Background,_OutlineTint;
         float4x4 _InverseProjection,_ViewToWorld,_WorldToView;
         float4 _OutputSize;
         float _AAThreshold,_AAStrength,_ConnectivityTolerance;
-        float4 _LightPositions[16],_LightColors[16],_LightDirections[16],_LightSpots[16];
-        float4 _LightMasks[16];
-        int _LightCount,_Bands,_View,_SamplingScale;
+        #include "PixelLights.hlsl"
+        int _MainLightIndex,_Bands,_View,_SamplingScale;
         #include "PixelSampling.hlsl"
         float _GIIntensity,_Exposure,_ToneMapping,_Outline,_SolidColor;
         float2 SampleUV(float2 uv) { return (floor(uv*_InformationSize.xy+.0001)+.5)*_InformationSize.zw; }
@@ -41,6 +39,60 @@ Shader "Hidden/TA/PixelToonLighting"
             // Bounded HDR shoulder with exact black, applied after GI transport.
             return _ToneMapping>.5 ? color/(1+color) : color;
         }
+        float2 MaterialProperties(float packed)
+        {
+            uint bits=(uint)max(0,round(packed)-1);
+            return float2(bits&31u,bits>>5)/31.0;
+        }
+        // SloanePixelartURP: camera axis and palette step mapping shared by the lighting terms.
+        float3 SurfaceViewDirection()
+        {
+            return mul((float3x3)_ViewToWorld,float3(0,0,1));
+        }
+        float PaletteStep(float value,float levels,float bias)
+        {
+            float level=floor(value*levels+bias);
+            return saturate((level+level/(levels-1))/levels);
+        }
+        float3 Specular(float3 p,float3 viewDir,uint layer,float3 normal,float3 albedo,float2 physical)
+        {
+            float exponent=exp2(5*physical.y+1);
+            float3 specularTint=lerp(float3(1,1,1),albedo,physical.x);
+            float3 sum=0;
+            [loop] for(int j=0;j<_LightCount;j++)
+            {
+                if(!AffectsLayer(j,layer)) continue;
+                float3 direction;
+                float attenuation;
+                SampleLight(j,p,direction,attenuation);
+                float3 halfVector=direction+viewDir;
+                halfVector*=rsqrt(max(dot(halfVector,halfVector),1e-6));
+                float noH=saturate(dot(normal,halfVector));
+                float highlight=PaletteStep(pow(noH,exponent)*attenuation,2,0);
+                sum+=highlight*_LightColors[j].rgb;
+            }
+            return sum*specularTint*physical.y;
+        }
+        float3 EnvironmentSpecular(float3 normal,float3 viewDir,float3 albedo,float2 physical,bool connectivityEdge)
+        {
+            float perceptualRoughness=1-physical.y;
+            float mip=perceptualRoughness*(1.7-.7*perceptualRoughness)*_EnvironmentMaxMip;
+            float3 direction=reflect(-viewDir,normal);
+            float3 radiance=texCUBElod(_EnvironmentReflection,float4(direction,mip)).rgb;
+
+            // SloanePixelartURP: two levels of N·V before Fresnel, with a one-level bias at AA edges.
+            float noV=saturate(dot(normal,viewDir));
+            float levelBias=connectivityEdge ? 1 : 0;
+            float bandedNoV=PaletteStep(noV,2,levelBias);
+            float grazing=1-bandedNoV;
+            float reflectivity=lerp(.04,1,physical.x);
+            float fresnel=grazing*grazing*grazing*grazing*(1-reflectivity);
+            float3 baseSpecular=albedo*physical.x;
+            float grazingTerm=saturate(physical.y+reflectivity);
+            float3 reflectance=lerp(baseSpecular,grazingTerm,fresnel);
+            float roughness=perceptualRoughness*perceptualRoughness;
+            return radiance*reflectance*(_EnvironmentIntensity/(1+roughness*roughness));
+        }
         ENDHLSL
         Pass
         {
@@ -53,29 +105,26 @@ Shader "Hidden/TA/PixelToonLighting"
             {
                 float2 uv=SampleUV(i.uv); float4 depth=tex2D(_DepthBuffer,uv);
                 if(depth.a<.5) return 0;
-                float3 p=WorldPosition(uv,depth.r),n=normalize(tex2D(_NormalBuffer,uv).xyz),sum=0;
+                float4 surface=tex2D(_NormalBuffer,uv);
+                float3 p=WorldPosition(uv,depth.r),n=normalize(surface.xyz),sum=0;
+                float3 albedo=tex2D(_AlbedoBuffer,uv).rgb;
+                float metallic=MaterialProperties(surface.a).x;
                 uint layer=1u << (uint)round(depth.g);
                 float connected=tex2D(_AAConnectivity,i.uv).g;
                 [loop] for(int j=0;j<_LightCount;j++)
                 {
-                    uint mask=(uint)_LightMasks[j].x | ((uint)_LightMasks[j].y << 16);
-                    if((mask&layer)==0) continue;
-                    float3 l=_LightDirections[j].xyz; float attenuation=1;
-                    if(_LightPositions[j].w>.5)
-                    {
-                        float3 delta=_LightPositions[j].xyz-p; float d2=max(dot(delta,delta),.0001);
-                        l=delta*rsqrt(d2);
-                        float fade=saturate(1-d2*_LightDirections[j].w);
-                        attenuation=fade*fade/max(1,d2);
-                        if(_LightSpots[j].z>.5) attenuation*=saturate((dot(l,_LightDirections[j].xyz)-_LightSpots[j].x)*_LightSpots[j].y);
-                    }
-                    float diffuse=saturate(dot(n,l));
-                    float band=floor(diffuse*(_Bands-.0001))/(_Bands-1);
-                    float singleLevel=1.0/(_Bands-1);
-                    if(connected<_AAThreshold && band>singleLevel+.0001) band-=_AAStrength*singleLevel;
-                    sum+=band*_LightColors[j].rgb*attenuation;
+                    if(!AffectsLayer(j,layer)) continue;
+                    float3 l; float attenuation;
+                    SampleLight(j,p,l,attenuation);
+                    float levels=j==_MainLightIndex ? _Bands : 3;
+                    float singleLevel=1/(levels-1);
+                    float diffuse=pow(saturate(dot(n,l)*attenuation),1.0/2.2);
+                    float band=PaletteStep(diffuse,levels,0);
+                    if(connected<_AAThreshold && band>singleLevel)
+                        band-=_AAStrength*singleLevel;
+                    sum+=band*_LightColors[j].rgb;
                 }
-                return float4(tex2D(_AlbedoBuffer,uv).rgb*sum+tex2D(_Emission,uv).rgb,1);
+                return float4(albedo*(1-metallic)*sum+tex2D(_Emission,uv).rgb,1);
             }
             ENDHLSL
         }
@@ -90,12 +139,37 @@ Shader "Hidden/TA/PixelToonLighting"
             {
                 float2 sample=PixelBlockCenterUV(uv,_OutputSize.xy,_InformationSize.zw,_SamplingScale);
                 float4 albedo=tex2D(_AlbedoBuffer,sample);
-                if(albedo.a<.5) return _View==0 || _View==1 ? _Background.rgb : 0;
+                if(albedo.a<.5) return _View==0 || _View==1 || _View==5 ? _Background.rgb : 0;
                 float3 direct=tex2D(_DirectRadiance,sample).rgb;
-                float3 indirect=PixelGIReconstruct(_GI,uv,_GITextureSize,_GIUpsampleSigma)*_GIIntensity;
-                if(_View==2) return Display(indirect);
                 if(_View==3) return Display(direct);
-                return Display(direct+(_View==0 ? indirect+albedo.rgb*_Ambient.rgb : 0));
+                float4 surface=tex2D(_NormalBuffer,sample);
+                float2 physical=MaterialProperties(surface.a);
+                float diffuseWeight=.96*(1-physical.x);
+                float3 indirect=0;
+                if(_View==0 || _View==2)
+                    indirect=tex2D(_BakedGI,sample).rgb*albedo.rgb*(_GIIntensity*diffuseWeight);
+                if(_View==2) return Display(indirect);
+                bool hasDirectSpecular=_View!=5 && physical.y>0 && _LightCount>0;
+                bool hasEnvironment=(_View==0 || _View==5) && _EnvironmentIntensity>0;
+                float3 specular=0,environment=0;
+                if(hasDirectSpecular || hasEnvironment)
+                {
+                    float4 depth=tex2D(_DepthBuffer,sample);
+                    float3 position=WorldPosition(sample,depth.r);
+                    float3 viewDir=SurfaceViewDirection();
+                    float3 normal=normalize(surface.xyz);
+                    // Resolved trail samples carry their temporal weight in emission alpha.
+                    float weight=tex2D(_Emission,sample).a;
+                    if(hasDirectSpecular)
+                        specular=weight*Specular(position,viewDir,1u << (uint)round(depth.g),normal,albedo.rgb,physical);
+                    if(hasEnvironment)
+                    {
+                        bool connectivityEdge=tex2D(_AAConnectivity,uv).g<_AAThreshold;
+                        environment=weight*EnvironmentSpecular(normal,viewDir,albedo.rgb,physical,connectivityEdge);
+                    }
+                }
+                if(_View==5) return Display(environment);
+                return Display(direct+specular+(_View==0 ? indirect+environment : 0));
             }
             float4 frag(v2f_img i):SV_Target
             {

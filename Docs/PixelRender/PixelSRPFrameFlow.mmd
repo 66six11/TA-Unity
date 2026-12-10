@@ -1,0 +1,48 @@
+flowchart TD
+subgraph preparation ["1 帧准备"]
+simulation["玩法、物理与动画更新"]
+motionSamples["记录带时间戳的逻辑姿态样本"]
+clock["显示帧时钟选择并保持最终显示姿态"]
+snapshot["本体显示状态与本帧相机、灯光输入"]
+interval["效果读取所需时间区间的中间姿态"]
+culling["按显示状态执行剔除"]
+simulation --> motionSamples
+motionSamples --> clock --> snapshot --> culling
+motionSamples --> interval
+clock -->|"提供显示时刻与区间边界"| interval
+end
+subgraph surfaces ["2 表面与历史"]
+capture["中等分辨率表面采集"]
+sourceBuffer["采集 G-buffer：基础色、法线、材质、深度、GI、ID"]
+resolve["统一选择代表表面"]
+targetBuffer["目标分辨率 G-buffer 与深度"]
+history["拖尾区间采样、路径包围盒与表面缓存"]
+trailResolve["不透明拖尾解析：本体优先"]
+displayBuffer["显示表面与本体遮挡数据"]
+capture --> sourceBuffer --> resolve --> targetBuffer --> trailResolve --> displayBuffer
+history --> trailResolve
+end
+subgraph shading ["3 阴影与着色"]
+shadow["用同帧姿态与灯光绘制 Shadow Map"]
+opaque["目标分辨率延迟 PBR"]
+outline["深度、法线与表面边界描边"]
+opaqueColor["不透明 HDR 颜色与折射背景"]
+shadow --> opaque --> outline --> opaqueColor
+end
+subgraph output ["4 透明与显示"]
+transparent["当前透明物体与透明残影排序"]
+glass["前向 PBR、折射与深度接触边缘"]
+composite["目标分辨率 HDR 合成"]
+quantize["明度量化或二维 LUT"]
+upscale["整数倍放大到屏幕"]
+post["屏幕 Bloom 与色调映射"]
+transparent --> glass --> composite --> quantize --> upscale --> post
+end
+culling --> capture
+culling --> shadow
+interval --> history
+snapshot --> transparent
+history -->|"区间姿态与透明残影"| transparent
+displayBuffer --> opaque
+targetBuffer -->|"当前深度与本体遮挡"| glass
+opaqueColor --> glass

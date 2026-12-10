@@ -1,0 +1,11 @@
+#pragma kernel Seed
+#pragma kernel Advect
+#pragma kernel Divergence
+#pragma kernel Jacobi
+#pragma kernel Project
+#pragma kernel Coverage
+#pragma kernel View
+#pragma kernel Drift
+#pragma kernel Transport
+#define REGIONAL_SKY
+#include "ScaleRebuild.compute"

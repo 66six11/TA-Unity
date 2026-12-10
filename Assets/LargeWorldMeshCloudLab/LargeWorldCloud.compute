@@ -1,0 +1,408 @@
+#pragma kernel ResetCloud
+#pragma kernel ClassifyCloudCells
+#pragma kernel WriteExtractionDispatch
+#pragma kernel MarchCloudTetrahedra
+#pragma kernel WriteCloudDraw
+#pragma multi_compile _ CLOUD_TYPED_ARGUMENTS
+
+struct CloudVertex { float3 position; float3 normal; };
+struct CloudTriangle { CloudVertex a, b, c; };
+
+RWStructuredBuffer<uint> _Counters;
+RWStructuredBuffer<uint4> _ActiveCells;
+RWStructuredBuffer<CloudTriangle> _CloudTriangles;
+#ifdef CLOUD_TYPED_ARGUMENTS
+RWBuffer<uint> _DispatchArguments;
+RWBuffer<uint> _DrawArguments;
+#else
+RWByteAddressBuffer _DispatchArguments;
+RWByteAddressBuffer _DrawArguments;
+#endif
+float4 _Rings[8]; // World XZ origin, voxel width, ring width.
+float4 _RingCells[8]; // XZ origin in finest-cell units.
+float4 _Frustum[6];
+int _CullBricks, _Levels, _CellsAcross, _VerticalCells, _TriangleCapacity;
+float _CloudBase, _VerticalStep, _Phase, _Coverage, _Detail, _ShapeScale;
+float3 _Focus;
+float2 _Wind;
+
+float Hash(int3 p)
+{
+    uint3 n = asuint(p);
+    uint h = n.x * 1597334677u ^ n.y * 3812015801u ^ n.z * 2798796415u;
+    h = (h ^ (h >> 16)) * 2246822519u;
+    return (h >> 8) * (1.0 / 16777216.0);
+}
+
+float Noise(float3 p)
+{
+    int3 i = (int3)floor(p);
+    float3 f = frac(p);
+    f = f * f * (3 - 2 * f);
+    float a = lerp(Hash(i), Hash(i + int3(1,0,0)), f.x);
+    float b = lerp(Hash(i + int3(0,1,0)), Hash(i + int3(1,1,0)), f.x);
+    float c = lerp(Hash(i + int3(0,0,1)), Hash(i + int3(1,0,1)), f.x);
+    float d = lerp(Hash(i + int3(0,1,1)), Hash(i + 1), f.x);
+    return lerp(lerp(a,b,f.y), lerp(c,d,f.y), f.z);
+}
+
+float DetailWeight(float frequency, float footprint)
+{
+    return 1 - smoothstep(0.35, 0.75, footprint * frequency);
+}
+
+float FilteredNoise(float3 p, float frequency, float footprint)
+{
+    float weight = DetailWeight(frequency, footprint);
+    if (weight <= 0) return 0;
+    return (Noise(p) - 0.5) * weight;
+}
+
+float IsometricLayer(float3 p, float footprint)
+{
+    float2 horizontal = p.xz;
+    float2 distortion = float2(Noise(float3(horizontal * 0.043, 19)),
+        Noise(float3(horizontal * 0.043, 47))) - 0.5;
+    float2 warped = horizontal + distortion * 19;
+    float coverage = 0.58 * Noise(float3(warped * 0.049, 31))
+        + 0.29 * (0.5 + FilteredNoise(float3(warped * 0.106, 107), 0.106, footprint))
+        + 0.13 * (0.5 + FilteredNoise(float3(warped * 0.23, 19), 0.23, footprint));
+    float column = (0.48 - coverage) * 19;
+    float baseHeight = -2.2 + (Noise(float3(horizontal * 0.037, 15)) - 0.5) * 1.6;
+    float topHeight = 0.9 + 4.2 * saturate((coverage - 0.43) * 2.8)
+        + FilteredNoise(float3(warped * 0.14, 7), 0.14, footprint) * 1.7;
+    float slab = max(baseHeight - p.y, p.y - topHeight);
+    float overlap = max(2.3 - abs(slab - column), 0);
+    return max(slab, column) + overlap * overlap / (4 * 2.3);
+}
+
+float Density(float3 p)
+{
+    float2 relative = abs(p.xz - _Focus.xz);
+    float worldFootprint = _Rings[0].z * max(1, max(relative.x, relative.y) / (_Rings[0].w * 0.45));
+    float halfHeight = _VerticalCells * _VerticalStep * 0.5;
+    // Compress the profile vertically when the selected volume is too thin to contain it.
+    float verticalScale = min(_ShapeScale, halfHeight / 8);
+    float footprint = max(worldFootprint / _ShapeScale, _VerticalStep / verticalScale);
+    float2 advected = (p.xz - _Wind * _Phase) / _ShapeScale;
+    float3 shape = float3(advected.x, (p.y - _CloudBase - halfHeight) / verticalScale, advected.y);
+    float density = IsometricLayer(shape, footprint) - _Coverage;
+
+    [loop]
+    for (uint octave = 0; octave < 3; octave++)
+    {
+        float frequency = octave == 0 ? 0.29 : (octave == 1 ? 0.64 : 1.26);
+        float offset = octave == 0 ? 0 : (octave == 1 ? 31 : 73);
+        float amplitude = octave == 0 ? 3 : (octave == 1 ? 1.25 : 0.45);
+        density += _Detail * amplitude * FilteredNoise(shape * frequency + offset, frequency, footprint);
+    }
+
+    float4 outer = _Rings[_Levels - 1];
+    float2 edge = min(p.xz - outer.xy, outer.xy + outer.w - p.xz);
+    float boundary = (outer.z - min(edge.x, edge.y)) / _ShapeScale;
+    float verticalBoundary = abs(shape.y) - (halfHeight / verticalScale - 0.4);
+    return max(density, max(boundary, verticalBoundary));
+}
+
+float3 Gradient(float3 p)
+{
+    float h = _Rings[0].z * 0.35;
+    float3 dx = float3(h, 0, 0);
+    float3 dy = float3(0, h, 0);
+    float3 dz = float3(0, 0, h);
+    return float3(
+        Density(p + dx) - Density(p - dx),
+        Density(p + dy) - Density(p - dy),
+        Density(p + dz) - Density(p - dz));
+}
+
+uint3 Corner(uint i) { return uint3(i & 1, (i >> 1) & 1, i >> 2); }
+
+static const uint4 SideCorners[4] =
+{
+    uint4(0,4,2,6), uint4(1,5,3,7), uint4(0,1,2,3), uint4(4,5,6,7)
+};
+static const uint4 TopLoop = uint4(0,1,5,4);
+static const uint4 TopSides = uint4(2,1,3,0);
+
+float3 SamplePosition(int2 xz, float y)
+{
+    precise float3 position = float3(xz.x * _Rings[0].z, _CloudBase + y * _VerticalStep, xz.y * _Rings[0].z);
+    return position;
+}
+
+// No face depends on cell-local coordinates for sampling. Neighboring cells use
+// the same world coordinates, time and frequency filter on their shared faces.
+void CellSamples(uint4 cell, uint mask, out float3 p[19], out float d[19], out uint signs)
+{
+    int stride = 1 << cell.w;
+    int2 origin = (int2)_RingCells[cell.w].xy + (int2)cell.xz * stride;
+    signs = 0;
+    [loop]
+    for (uint i = 0; i < 8; i++)
+    {
+        uint3 corner = Corner(i);
+        p[i] = SamplePosition(origin + (int2)corner.xz * stride, cell.y + corner.y);
+        d[i] = Density(p[i]);
+        signs |= d[i] < 0 ? 1 : 2;
+    }
+    if (mask == 0) return;
+
+    [loop]
+    for (uint side = 0; side < 4; side++)
+    {
+        if ((mask & (1 << side)) == 0) continue;
+        uint4 face = SideCorners[side];
+        uint k = 8 + 2 * side;
+        int2 midpoint = origin + (int2)(Corner(face.x).xz + Corner(face.y).xz) * (stride >> 1);
+        p[k] = SamplePosition(midpoint, cell.y);
+        p[k+1] = SamplePosition(midpoint, cell.y + 1);
+        d[k] = Density(p[k]);
+        d[k+1] = Density(p[k+1]);
+        signs |= d[k] < 0 ? 1 : 2;
+        signs |= d[k+1] < 0 ? 1 : 2;
+    }
+    [loop]
+    for (uint sampleIndex = 16; sampleIndex < 19; sampleIndex++)
+    {
+        float y = sampleIndex == 16 ? 0 : (sampleIndex == 17 ? 1 : 0.5);
+        p[sampleIndex] = SamplePosition(origin + (stride >> 1), cell.y + y);
+        d[sampleIndex] = Density(p[sampleIndex]);
+        signs |= d[sampleIndex] < 0 ? 1 : 2;
+    }
+}
+
+bool OutsideFrustum(float3 center, float3 extents)
+{
+    if (_CullBricks == 0) return false;
+    [unroll]
+    for (uint i = 0; i < 6; i++)
+        if (dot(_Frustum[i].xyz, center) + _Frustum[i].w + dot(abs(_Frustum[i].xyz), extents) < 0)
+            return true;
+    return false;
+}
+
+[numthreads(1,1,1)]
+void ResetCloud()
+{
+    _Counters[0] = _Counters[1] = _Counters[2] = 0;
+}
+
+[numthreads(4,4,1)]
+void ClassifyCloudCells(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID)
+{
+    uint slices = (uint)_VerticalCells;
+    uint level = id.z / slices;
+    uint y = id.z % slices;
+    float4 ring = _Rings[level];
+    float2 tile = ring.xy + float2(group.xy * 4 + 2) * ring.z;
+    if (OutsideFrustum(float3(tile.x, _CloudBase + (y + 0.5) * _VerticalStep, tile.y),
+        float3(ring.z * 2, _VerticalStep * 0.5, ring.z * 2))) return;
+
+    uint transitions = 0;
+    if (level != 0)
+    {
+        int2 delta = (int2)_RingCells[level - 1].xy - (int2)_RingCells[level].xy;
+        int2 minCell = delta >> level;
+        int2 maxCell = minCell + (_CellsAcross >> 1);
+        int2 cell = (int2)id.xy;
+        bool inX = cell.x >= minCell.x && cell.x < maxCell.x;
+        bool inZ = cell.y >= minCell.y && cell.y < maxCell.y;
+        if (inX && inZ) return;
+        if (inZ && cell.x == maxCell.x) transitions |= 1;
+        if (inZ && cell.x == minCell.x - 1) transitions |= 2;
+        if (inX && cell.y == maxCell.y) transitions |= 4;
+        if (inX && cell.y == minCell.y - 1) transitions |= 8;
+    }
+
+    uint4 cell = uint4(id.x, y, id.y, level);
+    float3 p[19];
+    float d[19];
+    uint signs;
+    CellSamples(cell, transitions, p, d, signs);
+    if (signs != 3) return;
+    uint index;
+    InterlockedAdd(_Counters[0], 1, index);
+    cell.w |= transitions << 8;
+    _ActiveCells[index] = cell;
+    if (transitions != 0) InterlockedAdd(_Counters[2], 1);
+}
+
+[numthreads(1,1,1)]
+void WriteExtractionDispatch()
+{
+    uint groups = (_Counters[0] + 63) / 64;
+#ifdef CLOUD_TYPED_ARGUMENTS
+    _DispatchArguments[0] = groups;
+    _DispatchArguments[1] = 1;
+    _DispatchArguments[2] = 1;
+#else
+    _DispatchArguments.Store3(0, uint3(groups, 1, 1));
+#endif
+}
+
+float3 CrossEdge(float3 a, float3 b, float da, float db)
+{
+    if (a.x > b.x || (a.x == b.x && (a.y > b.y || (a.y == b.y && a.z > b.z))))
+    {
+        float3 swapPosition = a;
+        a = b;
+        b = swapPosition;
+        float swapDensity = da;
+        da = db;
+        db = swapDensity;
+    }
+    precise float3 position = lerp(a, b, da / (da - db));
+    return position;
+}
+
+CloudVertex VertexAt(float3 p, float3 fallback)
+{
+    float3 gradient = Gradient(p);
+    CloudVertex vertex;
+    vertex.position = p;
+    float lengthSquared = dot(gradient, gradient);
+    vertex.normal = lengthSquared > 1e-12 ? gradient * rsqrt(lengthSquared) : fallback;
+    return vertex;
+}
+
+void EmitTriangle(float3 a, float3 b, float3 c, float3 outward)
+{
+    float3 normal = cross(b-a,c-a);
+    float lengthSquared = dot(normal,normal);
+    if (lengthSquared < 1e-16) return;
+    if (dot(normal,outward)<0)
+    {
+        float3 swap = b;
+        b = c;
+        c = swap;
+        normal = -normal;
+    }
+    uint slot;
+    InterlockedAdd(_Counters[1], 1, slot);
+    if (slot >= (uint)_TriangleCapacity) return;
+    normal *= rsqrt(lengthSquared);
+    CloudTriangle face;
+    face.a = VertexAt(a, normal);
+    face.b = VertexAt(b, normal);
+    face.c = VertexAt(c, normal);
+    _CloudTriangles[slot] = face;
+}
+
+uint TakeCorner(inout uint mask)
+{
+    uint index = firstbitlow(mask);
+    mask &= mask-1;
+    return index;
+}
+
+void MarchTet(uint4 tetra, float3 p[19], float d[19])
+{
+    uint inside = 0;
+    [unroll]
+    for (uint i = 0; i < 4; i++) inside |= d[tetra[i]] < 0 ? 1u << i : 0;
+    uint count = countbits(inside);
+    if (count == 0 || count == 4) return;
+    uint minor = count <= 2 ? inside : inside ^ 15u;
+    uint major = minor ^ 15u;
+    uint a = tetra[TakeCorner(minor)];
+    uint b = tetra[TakeCorner(major)];
+    uint c = tetra[TakeCorner(major)];
+    float3 ab = CrossEdge(p[a],p[b],d[a],d[b]);
+    float3 ac = CrossEdge(p[a],p[c],d[a],d[c]);
+    float3 outward = (p[b] - p[a]) * (d[a] < 0 ? 1 : -1);
+    float3 end;
+    float3 far = 0;
+    if (count != 2)
+    {
+        uint e = tetra[TakeCorner(major)];
+        end = CrossEdge(p[a],p[e],d[a],d[e]);
+    }
+    else
+    {
+        uint e = tetra[TakeCorner(minor)];
+        end = CrossEdge(p[e],p[c],d[e],d[c]);
+        far = CrossEdge(p[e],p[b],d[e],d[b]);
+    }
+    EmitTriangle(ab, ac, end, outward);
+    [branch]
+    if (count == 2)
+        EmitTriangle(ab, end, far, outward);
+}
+
+static const uint4 RegularTets[6] =
+{
+    uint4(0,1,3,7), uint4(0,1,5,7), uint4(0,2,3,7),
+    uint4(0,2,6,7), uint4(0,4,5,7), uint4(0,4,6,7)
+};
+
+uint4 TransitionTet(uint slot, uint mask)
+{
+    const uint4 unused = uint4(255, 0, 0, 0);
+    // Cone the triangulated boundary to the cell center. Each finer side is
+    // two quads with the same diagonals as the adjacent regular fine cells.
+    if (slot < 16)
+    {
+        uint side = slot / 4;
+        uint part = slot & 3;
+        uint4 f = SideCorners[side];
+        uint k = 8 + 2 * side;
+        if ((mask & (1 << side)) == 0)
+        {
+            if (part == 0) return uint4(18,f.x,f.y,f.w);
+            if (part == 1) return uint4(18,f.x,f.w,f.z);
+            return unused;
+        }
+        if (part == 0) return uint4(18,f.x,k,k+1);
+        if (part == 1) return uint4(18,f.x,k+1,f.z);
+        if (part == 2) return uint4(18,k,f.y,f.w);
+        return uint4(18,k,f.w,k+1);
+    }
+    // Vertically adjacent cells have the same mask and face center.
+    uint y = (slot - 16) / 8;
+    uint edge = ((slot - 16) / 2) & 3;
+    uint a = TopLoop[edge] + 2 * y;
+    uint b = TopLoop[(edge + 1) & 3] + 2 * y;
+    uint side = TopSides[edge];
+    bool second = (slot & 1) != 0;
+    uint mid = 8 + 2 * side + y;
+    if ((mask & (1 << side)) == 0)
+        return second ? unused : uint4(18,16+y,a,b);
+    return second ? uint4(18,16+y,mid,b) : uint4(18,16+y,a,mid);
+}
+
+[numthreads(64,1,1)]
+void MarchCloudTetrahedra(uint id : SV_DispatchThreadID)
+{
+    if (id >= _Counters[0]) return;
+    uint4 cell = _ActiveCells[id];
+    uint mask = cell.w >> 8;
+    cell.w &= 255;
+    float3 p[19];
+    float d[19];
+    uint signs;
+    CellSamples(cell, mask, p, d, signs);
+    [loop]
+    for (uint i = 0; i < (mask == 0 ? 6 : 32); i++)
+    {
+        uint4 tet;
+        if (mask == 0) tet = RegularTets[i];
+        else tet = TransitionTet(i, mask);
+        if (tet.x != 255) MarchTet(tet,p,d);
+    }
+}
+
+[numthreads(1,1,1)]
+void WriteCloudDraw()
+{
+    uint vertexCount = min(_Counters[1], (uint)_TriangleCapacity) * 3;
+#ifdef CLOUD_TYPED_ARGUMENTS
+    _DrawArguments[0] = vertexCount;
+    _DrawArguments[1] = 1;
+    _DrawArguments[2] = 0;
+    _DrawArguments[3] = 0;
+#else
+    _DrawArguments.Store4(0, uint4(vertexCount, 1, 0, 0));
+#endif
+}
+

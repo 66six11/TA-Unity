@@ -9,6 +9,8 @@ Shader "Hidden/TA/PixelConnectivityOutline"
         HLSLINCLUDE
         #include "UnityCG.cginc"
         sampler2D _AlbedoBuffer,_NormalBuffer,_DepthBuffer,_Connectivity;
+        sampler2D _TrailBaseDepth;
+        float _PixelTrailOutlineActive;
         float4 _InformationSize,_PixelStep,_Background,_OutlineTint,_OutputSize;
         float4x4 _CaptureInverseProjection,_CaptureWorldToView;
         float _Threshold,_Enabled,_SolidColor,_View;
@@ -63,6 +65,23 @@ Shader "Hidden/TA/PixelConnectivityOutline"
             float da=a.a>0.5 ? a.r : 1e6;
             float db=b.a>0.5 ? b.r : 1e6;
             float closer=da<=db ? 1 : 0;
+            if(_PixelTrailOutlineActive>0.5)
+            {
+                // Depth.b is the emitter ID. Current body and its visible history
+                // share one region; different historical times do not create creases.
+                bool actorA=a.a>0.5 && a.b>0.5,actorB=b.a>0.5 && b.b>0.5;
+                float4 baseA=tex2Dlod(_TrailBaseDepth,float4(SampleUV(center),0,0));
+                float4 baseB=tex2Dlod(_TrailBaseDepth,float4(SampleUV(target),0,0));
+                bool residualA=actorA && !(baseA.a>0.5 && baseA.b>0.5);
+                bool residualB=actorB && !(baseB.a>0.5 && baseB.b>0.5);
+                if(residualA || residualB)
+                {
+                    // Outside a visible region, preserve the far-side depth test so
+                    // outlines cannot paint over a foreground scene surface.
+                    bool sameRegion=actorA && actorB && abs(a.b-b.b)<0.25;
+                    return (sameRegion?1:0)+2*closer;
+                }
+            }
             float connected=1;
             float2 previous=center;
             [loop] for(int j=1;j<=_ConnectivitySteps;j++)

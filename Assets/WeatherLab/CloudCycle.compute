@@ -1,0 +1,54 @@
+#pragma kernel Init
+#pragma kernel Step
+#pragma kernel Draw
+Texture2D<float4> Air, Memory;
+SamplerState sampler_Air,sampler_Memory;
+RWTexture2D<float4> NextAir,NextMemory,Image;
+float Clock,Spread,Aspect;
+int Layer;
+float hash(float2 p){return frac(sin(dot(p,float2(127.1,311.7)))*43758.5);}
+float grain(float2 p){
+ float2 cell=floor(p),f=frac(p);f=f*f*(3-2*f);
+ return lerp(lerp(hash(cell),hash(cell+float2(1,0)),f.x),lerp(hash(cell+float2(0,1)),hash(cell+1),f.x),f.y);}
+float reservoir(float2 p){return .48+.15*(grain(p*6)-.5)+.07*(grain(p*17)-.5);}
+float lift(float2 p){
+ float dist=frac(p.x-.10-.016*Clock+.12*(p.y-.5)+.5)-.5;
+ return exp(-dist*dist/.014);}
+[numthreads(8,8,1)] void Init(uint2 id:SV_DispatchThreadID){
+ float2 uv=(id+.5)/128.;
+ NextAir[id]=float4(.006,.0008*sin(uv.x*6.28),reservoir(uv),0);
+ NextMemory[id]=0;}
+[numthreads(8,8,1)] void Step(uint2 id:SV_DispatchThreadID){
+ float2 uv=(id+.5)/128.;
+ float dt=.1;
+ float2 back=uv-Air[id].xy*dt;
+ float4 air=Air.SampleLevel(sampler_Air,back,0);
+ float4 history=Memory.SampleLevel(sampler_Memory,back,0);
+ float vapor=lerp(air.z,reservoir(uv),1-exp(-dt*.035));
+ float total=vapor+air.w, threshold=.655-.29*lift(uv);
+ float spread=max(.001,Spread);
+ float fraction=saturate((total+spread-threshold)/(2*spread));
+ float equilibrium=max(total-spread-threshold,0)+spread*fraction*fraction;
+ float transfer=clamp((equilibrium-air.w)*(1-exp(-dt/(equilibrium>air.w?1.2:2.8))),-air.w,vapor);
+ float water=air.w+transfer;
+ float visible=lerp(history.x,fraction,1-exp(-dt/(fraction>history.x?1.3:3.2)));
+ NextAir[id]=float4(air.xy,vapor-transfer,water);
+ NextMemory[id]=float4(water<.0001?0:visible,fraction,transfer/dt,lift(uv));}
+[numthreads(8,8,1)] void Draw(uint2 id:SV_DispatchThreadID){
+ uint width,height;Image.GetDimensions(width,height);if(id.x>=width||id.y>=height)return;
+ float2 uv=(id+.5)/float2(width,height);
+ float4 air=Air.SampleLevel(sampler_Air,uv,0),m=Memory.SampleLevel(sampler_Memory,uv,0);
+ float3 sea=float3(.045,.14,.19),color=sea;
+ float2 coords=(uv-air.xy*Clock)*float2(22,30);
+ float patches=.7*grain(coords)+.3*grain(coords*2.4);
+ float ranked=smoothstep(.23,.77,patches);
+ float density=air.w/max(.015,m.x);
+ if(m.x>0 && ranked>1-m.x){
+ color=density>.12?float3(.97,.91,.78):density>.055?float3(.72,.79,.86):float3(.42,.55,.65);}
+ if(Layer==1)color=lerp(sea,float3(.24,.92,.83),saturate(air.z*1.65));
+ if(Layer==2)color=lerp(sea,float3(.96,.90,.76),saturate(air.w*6));
+ if(Layer==3)color=lerp(sea,float3(.85,.82,.50),m.y);
+ if(Layer==4)color=lerp(sea,m.z>0?float3(.36,.93,.81):float3(.99,.52,.31),saturate(abs(m.z)*52));
+ if(Layer==5)color=lerp(sea,float3(.73,.80,.91),m.x);
+ float2 island=(uv-.5)*float2(1,.78);if(length(island)<.009)color=float3(.98,.59,.21);
+ Image[id]=float4(color,1);}

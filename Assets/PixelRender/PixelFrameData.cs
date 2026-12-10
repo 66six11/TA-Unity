@@ -14,9 +14,11 @@ namespace TA.PixelRender
         public Vector2 ViewSnapOffset { get; }
         public bool CameraSnapped { get; }
 
-        public PixelFrameData(Camera camera,int width,int height,bool snap)
+        public PixelFrameData(Camera camera,int width,int height,bool snap,Vector2 projectionScale=default)
         {
             var projection=camera.projectionMatrix;
+            if(projectionScale.x>0&&projectionScale.y>0)
+                for(int j=0;j<4;j++){projection[0,j]*=projectionScale.x;projection[1,j]*=projectionScale.y;}
             var view=camera.worldToCameraMatrix;
             var pixelSize=camera.orthographic
                 ? new Vector2(2f/(Mathf.Abs(projection.m00)*Mathf.Max(1,width)),2f/(Mathf.Abs(projection.m11)*Mathf.Max(1,height)))

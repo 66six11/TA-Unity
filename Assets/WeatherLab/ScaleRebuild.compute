@@ -1,0 +1,84 @@
+#pragma kernel Seed
+#pragma kernel Advect
+#pragma kernel Divergence
+#pragma kernel Jacobi
+#pragma kernel Project
+#pragma kernel Coverage
+#pragma kernel View
+#pragma kernel Drift
+#pragma kernel Transport
+#define REBUILD_ONLY
+float WeatherRate;
+#include "StormScales.compute"
+#undef View
+Texture2D<float2> Offsets;
+SamplerState sampler_Offsets;
+RWTexture2D<float2> NextOffsets;
+int Reveal;
+float2 ViewCenter;
+[numthreads(8,8,1)] void Transport(uint2 id:SV_DispatchThreadID){
+ float2 uv=(id+.5)/128.,stepUV=State[id].xy*WeatherRate/128.;
+ float2 previous=Offsets.SampleLevel(sampler_Offsets,uv-stepUV,0);
+ NextOffsets[id]=DriftStep==0?-stepUV:(previous-stepUV)*pow(.986,WeatherRate);
+}
+float band(float footprint,float frequency){
+ return 1-smoothstep(.16,.50,footprint*frequency);
+}
+float shapeAt(float2 pos,float footprint,out float2 weather){
+ weather=weatherAt(pos,footprint);
+ float base=weather.x-.39;
+ if(!Reveal)return base;
+ float2 material=pos+Offsets.SampleLevel(sampler_Offsets,pos,0);
+ float3 coord=float3(material,ShapeSeed*.37);
+ float shoulder=noise(coord*66)-.5;
+ float2 tilted=float2(material.x+.32*material.y,material.y-.32*material.x);
+ float filament=noise(float3(tilted*float2(135,430)+shoulder*1.6,ShapeSeed))-.5;
+ float split=noise(float3(tilted*float2(390,1150)+filament,ShapeSeed+2))-.5;
+ float margin=1-smoothstep(.04,.36,abs(base));
+ return base+margin*(.24*band(footprint,66)*shoulder+.19*band(footprint,430)*filament+.10*band(footprint,1150)*split);
+}
+[numthreads(8,8,1)] void View(uint2 id:SV_DispatchThreadID){
+ uint width,height;Result.GetDimensions(width,height);if(id.x>=width||id.y>=height)return;
+ float2 uv=(id+.5)/float2(width,height);
+ float aspect=Aspect;
+#ifdef CYCLE_WORLD
+ int channel=CycleLayer;
+ if(channel==6){
+ float2 tiled=uv*float2(3,2);
+ channel=(1-(int)tiled.y)*3+(int)tiled.x;
+ uv=frac(tiled);aspect*=2./3.;
+ }
+#endif
+ float2 screen=(uv-.5)*float2(aspect,1);
+ float tilt=smoothstep(1,6,Zoom),angle=lerp(1.570796,Pitch,tilt);
+ float sn=sin(angle),cs=cos(angle);
+ float2 focus=ViewCenter;
+ float footprint=1./(height*Zoom*sn);
+ float focusH=.035;
+ float2 plane=focus+screen*float2(1,1/sn)/Zoom;
+#ifdef CYCLE_WORLD
+ if(channel!=0){
+ float4 air=State.SampleLevel(sampler_State,plane,0),mem=CycleMemory.SampleLevel(sampler_CycleMemory,plane,0);
+ float value=channel==1?air.w*1.5:channel==2?air.z*6:channel==3?mem.y:channel==4?abs(mem.z)*52:mem.x;
+ float3 tint=channel==1?float3(.24,.92,.83):channel==2?float3(.96,.90,.76):
+             channel==3?float3(.85,.82,.50):channel==5?float3(.73,.80,.96):
+             mem.z<0?float3(.95,.43,.22):float3(.36,.93,.81);
+ Result[id]=float4(lerp(float3(.045,.13,.18),tint,saturate(value)*all(plane>=0)*all(plane<=1)),1);return;}
+#endif
+ float3 sea=float3(.045,.13,.18);
+ float3 color=sea;
+ [loop]for(int layer=0;layer<56;layer++){
+ float h=.09*(1-(layer+.5)/56.);
+ float2 pos=plane+float2(0,(focusH-h)*cs/sn);
+ if(any(pos<0)||any(pos>1))continue;
+ float2 w;float cover=shapeAt(pos,footprint,w);
+ float top=.012+.041*max(0.,cover)+.018*w.y;
+ if(h>top||cover<-.12)continue;
+ float2 lightData;
+ float neighbor=shapeAt(pos+float2(-.002,.0017),footprint,lightData);
+ float light=.58+.27*cover+.85*(cover-neighbor);
+ float3 pigment=light<.48?float3(.24,.26,.40):light<.59?float3(.44,.49,.63):light<.72?float3(.69,.76,.84):float3(.96,.9,.77);
+ float opacity=floor(smoothstep(-.12,.23,cover)*4+.5)*.25;
+ color=lerp(sea,pigment,opacity);break;}
+ Result[id]=float4(color,1);
+}

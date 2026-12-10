@@ -29,6 +29,7 @@ namespace TA.PixelRender.Editor
                 PixelCamera pixel=null;
                 foreach(var root in scene.GetRootGameObjects()) { pixel=root.GetComponentInChildren<PixelCamera>(); if(pixel) break; }
                 if(!pixel) throw new Exception("PixelCamera missing");
+                pixel.followViewport=false; // Fixed-size offline fixture, independent of Game view.
                 var gi=pixel.GetComponent<PixelScreenSpaceGI>();
                 if(gi) gi.enabled=false; // Validate surface/outline output independently of GI presentation.
                 var lighting=pixel.GetComponent<PixelToonLighting>();
@@ -80,7 +81,7 @@ namespace TA.PixelRender.Editor
                 Require(pixel.Albedo.width==320 && pixel.Output.width==160 && pixel.Connectivity.width==160,"Resize dimensions incorrect");
                 Require(!old || !old.IsCreated(),"Old render target leaked");
                 pixel.enabled=false;
-                Require(!pixel.Albedo && !pixel.Output && !pixel.Connectivity && !pixel.Radiance,"Disable did not release buffers");
+                Require(!pixel.Albedo && !pixel.Output && !pixel.Connectivity && !pixel.Radiance && !pixel.BakedGI,"Disable did not release buffers");
                 pixel.enabled=true; pixel.RenderNow();
                 Require(pixel.Albedo && pixel.Output,"Re-enable failed");
                 var log=new StringBuilder();

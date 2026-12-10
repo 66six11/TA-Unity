@@ -1,0 +1,492 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#f1f3ed">
+<title>云境 — 风格化云层实验</title>
+<style>
+*{box-sizing:border-box} :root{font-family:Inter,"Microsoft YaHei",sans-serif;color:#283d3b;background:#f1f3ed;font-synthesis:none}
+body{margin:0}button,input,select{font:inherit}button{cursor:pointer}button:focus-visible,select:focus-visible,input:focus-visible,canvas:focus-visible{outline:3px solid #ca9253;outline-offset:4px}
+.page{max-width:1680px;margin:auto;padding:28px 38px 20px}header{display:flex;align-items:center;justify-content:space-between;gap:16px;padding-bottom:22px;border-bottom:1px solid #d9dfd5}.brand{display:flex;align-items:center;gap:13px}.symbol{width:35px;height:35px;border:1px solid #738b76;border-radius:50%;display:grid;place-items:center;font-size:25px;color:#526e5d}.brand strong{font-size:23px;letter-spacing:.12em}.brand small{display:block;font-size:10px;letter-spacing:.18em;color:#78887e;margin-top:3px}.header-note{font-size:12px;color:#738278}
+.intro{display:flex;align-items:end;justify-content:space-between;gap:24px;margin:26px 0 22px}h1{font-size:clamp(26px,3vw,39px);letter-spacing:-.04em;font-weight:500;margin:0 0 9px}.intro p{font-size:13px;color:#758378;margin:0;line-height:1.8}.live{font-size:11px;color:#577063;white-space:nowrap}.live::before{content:"";display:inline-block;width:6px;height:6px;background:#7b9276;border-radius:50%;margin-right:7px}
+.workspace{display:grid;grid-template-columns:minmax(0,1fr) 292px;border:1px solid #d8ded4;border-radius:18px;overflow:hidden;background:#fbfcf7;box-shadow:0 16px 40px #35463808}.viewport{position:relative;min-height:660px;background:#528a9a;isolation:isolate}canvas{width:100%;height:100%;position:absolute;display:block;touch-action:none;cursor:grab}.scene-label{position:absolute;top:76px;left:25px;pointer-events:none;color:#f3faf4;text-shadow:0 1px 10px #28434b66}.scene-label small{font-size:10px;letter-spacing:.2em;opacity:.8}.scene-label h2{font-weight:500;font-size:21px;margin:7px 0}.scene-label p{font-size:11px;opacity:.8;margin:0}
+.view-tools{position:absolute;right:18px;top:20px;display:flex;flex-wrap:wrap;max-width:calc(100% - 36px);gap:5px;background:#f6faf0d9;border:1px solid #ffffff77;border-radius:9px;padding:4px;backdrop-filter:blur(15px)}.view-tools button{border:0;background:transparent;padding:7px 10px;border-radius:6px;font-size:11px;color:#4b655d}.view-tools button[aria-pressed=true]{background:#456658;color:#fff}.scene-bottom{position:absolute;bottom:20px;left:22px;right:22px;display:flex;align-items:center;justify-content:space-between;gap:12px}.hint{font-size:11px;color:#f6fcf7;text-shadow:0 1px 7px #193a49}.play{border:1px solid #ffffff70;background:#edf6efd9;padding:9px 14px;color:#38554a;border-radius:8px;font-size:12px;backdrop-filter:blur(12px)}
+aside{padding:25px 23px;display:flex;flex-direction:column;gap:22px}h3{font-size:13px;font-weight:600;margin:0 0 12px}.section-title{display:flex;justify-content:space-between;align-items:center}.section-title small{font-size:10px;color:#8c978e}.presets{display:grid;grid-template-columns:1fr 1fr;gap:8px}.preset{background:#f3f5ee;border:1px solid #e0e6dc;border-radius:10px;text-align:left;padding:11px 10px;color:#65766a;font-size:12px}.preset span{display:block;font-size:10px;margin-top:5px;color:#98a294}.preset[aria-pressed=true]{border-color:#8eaa8c;background:#eaf0e2;color:#324e37}.preset[aria-pressed=true] span{color:#788b6e}.divider{height:1px;background:#e4e8df}.control{margin-top:17px}label{display:flex;align-items:center;justify-content:space-between;font-size:12px;color:#607264}output{font-size:11px;font-variant-numeric:tabular-nums;color:#7f8d7d}input[type=range]{width:100%;height:4px;accent-color:#829574;cursor:pointer;display:block;margin:13px 0 4px}input[type=checkbox]{accent-color:#829574;width:15px;height:15px;margin:0}.check{margin-top:18px}.flash{width:100%;margin-top:15px;padding:11px;border:1px solid #d7dfcf;border-radius:8px;background:#f3f5e9;color:#586c4b;font-size:12px}.flash:disabled{opacity:.4;cursor:default}.mini-actions{display:flex;align-items:center;justify-content:space-between;margin-top:auto;padding-top:1px}.reset{border:0;background:none;text-decoration:underline;text-underline-offset:4px;font-size:11px;color:#85917f}.quality{font-size:11px;border:1px solid #dce3d6;color:#65745e;border-radius:5px;padding:5px;background:#fff}
+footer{display:flex;align-items:start;justify-content:space-between;gap:25px;margin-top:17px;color:#859080;font-size:11px;line-height:1.7}footer details{max-width:760px}summary{cursor:pointer;color:#62715e}footer p{margin:8px 0}a{color:inherit}.error{position:absolute;inset:0;background:#edf2e6;display:grid;place-content:center;padding:40px;color:#48624c;z-index:3;line-height:1.8}.error[hidden]{display:none}button:hover{filter:brightness(.97)}
+@media(min-width:1500px){.viewport{min-height:730px}}@media(max-width:900px){.page{padding:20px}.workspace{grid-template-columns:minmax(0,1fr) 258px}.viewport{min-height:640px}aside{padding:20px 16px}.header-note{display:none}}@media(max-width:680px){.page{padding:16px 12px}.intro{margin:23px 4px 18px}.live{display:none}.workspace{grid-template-columns:1fr}.viewport{min-height:460px}aside{gap:18px;padding:22px}.presets{grid-template-columns:repeat(4,1fr)}.preset{padding:10px 6px;font-size:11px}.preset span{font-size:9px}.scene-label{top:76px;left:17px}.scene-label h2{font-size:18px}.view-tools{top:18px;right:14px}.scene-bottom{left:16px;right:16px}.hint{font-size:10px}footer{flex-direction:column;gap:5px}.control{margin-top:20px}}
+</style>
+</head>
+<body>
+<main class="page">
+<header><div class="brand"><span class="symbol" aria-hidden="true">≈</span><div><strong>云境</strong><small>CLOUD OBSERVATORY</small></div></div><span class="header-note">风格化云层 / 局部天气实验</span></header>
+<section class="intro"><div><h1>晴云之间，一场风暴正在形成。</h1><p>柔和的云顶光照，流动的云海，以及只发生在局部的极端天气。</p></div><span class="live" id="status">正在生成云场</span></section>
+<div class="workspace">
+<section class="viewport" aria-label="交互云层预览">
+<canvas id="clouds" tabindex="0" aria-label="自由视角云海。拖动旋转，右键拖动平移，滚轮缩放，WASD移动，QE升降。天气定位模式可移动风暴。"></canvas>
+<div class="scene-label"><small>WEATHER STUDY</small><h2 id="scene-title">局部超级风暴</h2><p id="scene-subtitle">旋转云墙 · 深色核心 · 云内闪光</p></div>
+<div class="view-tools" aria-label="相机和交互模式"><button type="button" id="camera-mode" aria-pressed="true">自由视角</button><button type="button" id="weather-mode" aria-pressed="false">定位天气</button><button type="button" data-view="top" aria-pressed="false">俯视</button><button type="button" id="home-view">相机复位</button></div>
+<div class="scene-bottom"><span class="hint" id="hint">拖动旋转 · 右键平移 · 滚轮缩放</span><button class="play" id="play" type="button" aria-pressed="false">Ⅱ 暂停流动</button></div>
+<div class="error" id="error" role="alert" hidden></div>
+</section>
+<aside aria-label="天气和光照设置">
+<section><div class="section-title"><h3>天气场景</h3><small>局部影响</small></div><div class="presets">
+<button class="preset" data-weather="calm" aria-pressed="false">晴朗云海<span>轻盈 / 通透</span></button><button class="preset" data-weather="rain" aria-pressed="false">局部雨云<span>厚云 / 阴影</span></button><button class="preset" data-weather="storm" aria-pressed="true">超级风暴<span>旋转 / 闪光</span></button><button class="preset" data-weather="energy" aria-pressed="false">能量风暴<span>内光 / 涡旋</span></button>
+</div></section><div class="divider"></div>
+<section><h3>风暴区域</h3>
+<div class="control"><label for="intensity">天气强度<output id="intensity-value">78%</output></label><input id="intensity" type="range" min="0" max="100" value="78"></div>
+<div class="control"><label for="radius">影响范围<output id="radius-value">42%</output></label><input id="radius" type="range" min="20" max="70" value="42"></div>
+<label class="check" for="lightning">自动云内闪电<input id="lightning" type="checkbox" checked></label><button class="flash" id="flash" type="button">ϟ 触发一次闪电</button>
+</section><div class="divider"></div>
+<section><h3>云海与光照</h3>
+<div class="control"><label for="coverage">云层覆盖<output id="coverage-value">48%</output></label><input id="coverage" type="range" min="15" max="85" value="48"></div>
+<div class="control"><label for="softness">光照柔和度<output id="softness-value">72%</output></label><input id="softness" type="range" min="0" max="100" value="72"></div>
+<div class="control"><label for="sun">主光方位<output id="sun-value">135°</output></label><input id="sun" type="range" min="0" max="360" value="135"></div>
+</section>
+<div class="mini-actions"><button class="reset" id="reset" type="button">恢复初始场景</button><select id="quality" class="quality" aria-label="渲染质量"><option value="0.65">均衡画质</option><option value="1">精细画质</option><option value="0.4">流畅优先</option></select></div>
+</aside>
+</div>
+<footer><details><summary>演讲方法与本演示</summary><p>参考 Andrew Schneider 的《The Real-time Volumetric Superstorms of Horizon Forbidden West》。采用低频主体与细节密度、局部天气覆盖与高度变化、分环旋转、局部光学厚度增强及云内光源近似。演示为支持自由视角的艺术化简化，用柔和色带塑造卡通明暗，局部雨云重点展示厚度和遮光。</p><p>WebGL 2 体积光线步进 · 程序化云形 · 云内闪电 · 能量风暴为艺术化红色内光。<a href="https://www.gdcvault.com/play/1028023/The-Real-Time-Volumetric-Superstorms" target="_blank" rel="noopener">演讲来源 ↗</a></p></details><span>WASD 移动 · QE 升降 · 方向键旋转 · 双指平移与缩放</span></footer>
+</main>
+<script id="vertex" type="x-shader/x-vertex">#version 300 es
+void main() {
+  vec2 position = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+  gl_Position = vec4(position * 2.0 - 1.0, 0.0, 1.0);
+}
+</script>
+<script id="fragment" type="x-shader/x-fragment">#version 300 es
+precision highp float;
+precision highp sampler3D;
+out vec4 fragColor;
+uniform vec2 uResolution;
+uniform sampler3D uNoise;
+uniform float uTime, uCoverage, uIntensity, uRadius, uSoftness, uSun, uFlash;
+uniform vec3 uEye, uForward, uRight, uUp;
+uniform float uFov;
+uniform int uWeather, uSteps;
+uniform vec2 uCenter, uFlashOffset;
+const float PI = 3.14159265;
+float saturate(float x) { return clamp(x, 0.0, 1.0); }
+mat2 rotation(float a) { float c=cos(a), s=sin(a); return mat2(c,-s,s,c); }
+float fieldNoise(vec3 p) { return texture(uNoise, p).r; }
+float weatherMask(vec2 p) {
+  return (1.0-smoothstep(uRadius*0.42,uRadius,length(p-uCenter))) * uIntensity * float(uWeather>0);
+}
+// Radial bands rotate at different speeds. Blend sampled values at band overlaps.
+float stormNoise(vec3 p, float scale) {
+  vec2 q = p.xz-uCenter;
+  float band = min(length(q)/uRadius*4.0,3.999);
+  float ring = floor(band);
+  float a = -uTime*0.085/(1.0+ring*0.6) + length(q)*0.85;
+  float b = -uTime*0.085/(1.0+(ring+1.0)*0.6) + length(q)*0.85;
+  vec2 qa = rotation(a)*q;
+  vec2 qb = rotation(b)*q;
+  float na = fieldNoise(vec3(qa.x,p.y,qa.y)*scale+0.31);
+  float nb = fieldNoise(vec3(qb.x,p.y,qb.y)*scale+0.31);
+  return mix(na,nb,smoothstep(0.0,1.0,fract(band)));
+}
+float density(vec3 p, bool detail) {
+  if(p.y < 0.05 || p.y > 5.8) return 0.0;
+  vec3 wind = vec3(uTime*0.028,0.0,uTime*0.012);
+  vec3 q = p+wind;
+  float mask = weatherMask(p.xz);
+  float large = fieldNoise(vec3(q.x*0.047,0.18,q.z*0.047));
+  float puff = fieldNoise(q*0.22);
+  float cover = smoothstep(0.33,0.68,large+uCoverage*0.36);
+  float bottom = 0.65;
+  float top = 1.5 + cover*1.8;
+  float macro = cover;
+  if(uWeather>0) {
+    float r = length(p.xz-uCenter)/uRadius;
+    float spin = stormNoise(p,0.29);
+    float theta = atan(p.z-uCenter.y,p.x-uCenter.x);
+    float arms = 0.5+0.5*cos(theta*3.0+r*8.0-uTime*0.12);
+    float swirling = float(uWeather>=2);
+    float radialShape = exp(-r*r*2.8);
+    float rise = radialShape*2.4 + arms*0.48*swirling;
+    top = mix(top,3.5+rise,mask);
+    bottom = mix(bottom,0.22,mask);
+    macro = mix(macro,0.96,mask);
+    puff = mix(puff,spin,mask*swirling);
+  }
+  float vertical = smoothstep(bottom,bottom+0.42,p.y)*(1.0-smoothstep(top-0.75,top,p.y));
+  float shape = (puff*0.9 + macro*0.65 - 0.63)*vertical;
+  shape -= (1.0-vertical)*0.25;
+  if(detail) shape -= (1.0-fieldNoise(q*0.72))*0.045;
+  return max(0.0,shape)*3.1;
+}
+void main() {
+  vec2 uv = (gl_FragCoord.xy/uResolution-0.5)*2.0;
+  float aspect = uResolution.x/uResolution.y;
+  vec3 ray = normalize(uForward + uRight*uv.x*aspect*uFov + uUp*uv.y*uFov);
+  vec3 origin = uEye;
+  // Intersect the cloud altitude slab from above, below, or within it.
+  // Horizontal rays inside the slab use a finite atmospheric visibility range.
+  float start = 0.0;
+  float finish = 60.0;
+  if(abs(ray.y)<0.00001) {
+    if(origin.y<0.05 || origin.y>5.8) finish=0.0;
+  } else {
+    float nearPlane = (0.05-origin.y)/ray.y;
+    float farPlane = (5.8-origin.y)/ray.y;
+    start = max(0.0,min(nearPlane,farPlane));
+    finish = min(60.0,max(nearPlane,farPlane));
+  }
+  int sampleCount = min(192,max(uSteps,int(ceil(max(0.0,finish-start)/0.32))));
+  float stepSize = max(0.0,finish-start)/float(sampleCount);
+  vec3 sun = normalize(vec3(cos(uSun),0.9,sin(uSun)));
+  vec3 sky = mix(vec3(0.59,0.76,0.79),vec3(0.24,0.48,0.63),smoothstep(0.0,0.8,ray.y));
+  if(ray.y<0.0) {
+    sky = mix(vec3(0.59,0.76,0.79),vec3(0.27,0.52,0.60),smoothstep(0.0,0.5,-ray.y));
+    float groundDistance = (-1.0-origin.y)/ray.y;
+    if(groundDistance>0.0 && groundDistance<90.0) {
+      vec3 groundPoint = origin+ray*groundDistance;
+      float groundShadow = 0.0;
+      for(int k=0;k<5;k++) {
+        vec3 samplePoint = groundPoint + sun*(1.2+float(k)*1.0);
+        groundShadow += density(samplePoint,false);
+      }
+      sky *= mix(1.0,0.66,(1.0-exp(-groundShadow*0.25))*(1.0-smoothstep(35.0,90.0,groundDistance)));
+    }
+  }
+  vec3 accumulated = vec3(0);
+  float transmittance = 1.0;
+  float jitter = fract(sin(dot(gl_FragCoord.xy,vec2(12.9898,78.233)))*43758.5453);
+  for(int i=0;i<192;i++) {
+    if(i>=sampleCount || transmittance<0.012 || finish<=start) break;
+    vec3 p = origin+ray*(start+(float(i)+jitter)*stepSize);
+    float d = density(p,true);
+    if(d<0.008) continue;
+    float mask = weatherMask(p.xz);
+    float opticalDepth = 0.0;
+    for(int j=0;j<5;j++) {
+      float distanceToLight = 0.22 + float(j)*0.46;
+      vec3 lightPoint = p+sun*distanceToLight;
+      opticalDepth += density(lightPoint,false)*0.46*(1.0+weatherMask(lightPoint.xz)*2.6);
+    }
+    float transmitted = exp(-opticalDepth*1.15);
+    float ramp = smoothstep(0.06-uSoftness*0.05,0.60+uSoftness*0.36,transmitted);
+    vec3 shadow = mix(vec3(0.45,0.55,0.68),vec3(0.20,0.23,0.35),mask*0.88);
+    vec3 lit = mix(vec3(1.0,0.96,0.83),vec3(0.72,0.77,0.85),mask*0.65);
+    vec3 light = mix(shadow,lit,ramp);
+    // Coarse-density ambient lift keeps shadow transitions soft.
+    light += (1.0-saturate(d))*vec3(0.035,0.045,0.06)*(0.5+uSoftness*0.5);
+    vec3 flashPosition = vec3(uCenter.x+uFlashOffset.x,3.0,uCenter.y+uFlashOffset.y);
+    float flashField = exp(-dot(p-flashPosition,p-flashPosition)*0.60)*mask;
+    light += vec3(0.62,0.84,1.0)*flashField*uFlash*5.0;
+    if(uWeather==3) {
+      float innerGlow = exp(-dot(p.xz-uCenter,p.xz-uCenter)*0.26)*mask;
+      light += vec3(1.0,0.16,0.055)*innerGlow*(0.32+0.08*sin(uTime*1.3))*(1.0-ramp*0.65);
+    }
+    float travel = start+(float(i)+jitter)*stepSize;
+    light = mix(light,sky,smoothstep(18.0,60.0,travel)*0.88);
+    d *= 1.0-smoothstep(42.0,60.0,travel);
+    float alpha = 1.0-exp(-d*stepSize*2.8);
+    accumulated += transmittance*alpha*light;
+    transmittance *= 1.0-alpha;
+  }
+  vec3 color = accumulated+transmittance*sky;
+  color = mix(color,vec3(0.73,0.81,0.79),0.025);
+  fragColor=vec4(color,1.0);
+}
+</script>
+<script>
+'use strict';
+const canvas = document.getElementById('clouds');
+const errorPanel = document.getElementById('error');
+const statusLabel = document.getElementById('status');
+const defaults = {intensity:78,radius:42,coverage:48,softness:72,sun:135};
+const sliders = Object.fromEntries(Object.keys(defaults).map(key=>[key,document.getElementById(key)]));
+const scenes = {
+  calm:{type:0,title:'晴朗云海',description:'暖白云顶 · 柔和阴影 · 缓慢漂移',intensity:0,radius:42},
+  rain:{type:1,title:'局部积雨云',description:'局部增厚 · 深色遮光 · 云海过渡',intensity:65,radius:38},
+  storm:{type:2,title:'局部超级风暴',description:'旋转云墙 · 深色核心 · 云内闪光',intensity:78,radius:42},
+  energy:{type:3,title:'局部能量风暴',description:'分环旋转 · 红色内光 · 能量脉冲',intensity:88,radius:42}
+};
+const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+let weather='storm', paused=reducedMotion, time=0;
+const camera={yaw:0,elevation:1.05,distance:16,target:[0,2,0]};
+const fovTangent=0.5;
+let interactionMode='camera';
+let center=[1.0,0.0], flashOffset=[0,0], flashStarted=-100, nextFlash=6;
+let previousTime=0, frameCount=0, fpsStarted=0, dirty=true, lost=false;
+const lightning=document.getElementById('lightning');
+const flashButton=document.getElementById('flash');
+const playButton=document.getElementById('play');
+if(reducedMotion) lightning.checked=false;
+function updatePlay() {
+  playButton.textContent=paused?'▷ 继续流动':'Ⅱ 暂停流动';
+  playButton.setAttribute('aria-pressed',String(paused));
+}
+function updateControls() {
+  for(const [key,input] of Object.entries(sliders)) document.getElementById(key+'-value').textContent=input.value+(key==='sun'?'°':'%');
+  const active=scenes[weather].type>=2 && Number(sliders.intensity.value)>0;
+  flashButton.disabled=!active;
+  lightning.disabled=!active;
+  dirty=true;
+}
+function selectWeather(name) {
+  weather=name;
+  if(name==='calm')interactionMode='camera';
+  const scene=scenes[name];
+  sliders.intensity.value=scene.intensity;
+  sliders.radius.value=scene.radius;
+  document.getElementById('scene-title').textContent=scene.title;
+  document.getElementById('scene-subtitle').textContent=scene.description;
+  updateInteraction();
+  document.querySelectorAll('[data-weather]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.weather===name)));
+  flashStarted=-100;
+  nextFlash=time+5;
+  updateControls();
+}
+function cameraBasis() {
+  const {yaw,elevation,distance,target}=camera;
+  const forward=[-Math.sin(yaw)*Math.cos(elevation),-Math.sin(elevation),-Math.cos(yaw)*Math.cos(elevation)];
+  const right=[Math.cos(yaw),0,-Math.sin(yaw)];
+  const up=[-Math.sin(yaw)*Math.sin(elevation),Math.cos(elevation),-Math.cos(yaw)*Math.sin(elevation)];
+  const eye=target.map((value,i)=>value-forward[i]*distance);
+  return {eye,forward,right,up};
+}
+function updateInteraction() {
+  const placing=interactionMode==='weather';
+  document.getElementById('camera-mode').setAttribute('aria-pressed',String(!placing));
+  document.getElementById('weather-mode').setAttribute('aria-pressed',String(placing));
+  document.getElementById('weather-mode').disabled=weather==='calm';
+  document.getElementById('hint').textContent=placing
+    ? '点击或拖动定位天气 · 方向键微调 · 滚轮缩放'
+    : '拖动旋转 · 右键平移 · 滚轮缩放';
+  canvas.style.cursor=placing?'crosshair':'grab';
+  dirty=true;
+}
+function setView(name) {
+  camera.elevation=name==='top'?Math.PI/2:1.05;
+  camera.yaw=0;
+  interactionMode='camera';
+  document.querySelectorAll('[data-view]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.view===name)));
+  updateInteraction();
+}
+function resetCamera() {
+  camera.target=[0,2,0];
+  camera.distance=16;
+  setView('oblique');
+}
+function rotateCamera(dx,dy) {
+  camera.yaw-=dx*0.006;
+  camera.elevation=Math.max(-Math.PI/2,Math.min(Math.PI/2,camera.elevation+dy*0.006));
+  document.querySelectorAll('[data-view]').forEach(button=>button.setAttribute('aria-pressed','false'));
+  dirty=true;
+}
+function panCamera(dx,dy) {
+  const {right,up}=cameraBasis();
+  const scale=2*camera.distance*fovTangent/Math.max(1,canvas.clientHeight);
+  camera.target=camera.target.map((value,i)=>value+(-right[i]*dx+up[i]*dy)*scale);
+  dirty=true;
+}
+function dollyCamera(factor) {
+  camera.distance=Math.max(0.35,Math.min(40,camera.distance*factor));
+  dirty=true;
+}
+function triggerFlash(now) {
+  if(flashButton.disabled) return;
+  flashStarted=now;
+  const angle=Math.random()*Math.PI*2;
+  flashOffset=[Math.cos(angle)*0.8,Math.sin(angle)*0.8];
+  dirty=true;
+}
+for(const input of Object.values(sliders)) input.addEventListener('input',updateControls);
+document.querySelectorAll('[data-weather]').forEach(button=>button.addEventListener('click',()=>selectWeather(button.dataset.weather)));
+document.querySelectorAll('[data-view]').forEach(button=>button.addEventListener('click',()=>setView(button.dataset.view)));
+document.getElementById('camera-mode').addEventListener('click',()=>{interactionMode='camera';updateInteraction();});
+document.getElementById('weather-mode').addEventListener('click',()=>{interactionMode='weather';updateInteraction();});
+document.getElementById('home-view').addEventListener('click',resetCamera);
+playButton.addEventListener('click',()=>{paused=!paused;updatePlay();dirty=true;});
+flashButton.addEventListener('click',()=>triggerFlash(performance.now()/1000));
+document.getElementById('reset').addEventListener('click',()=>{
+  for(const [key,value] of Object.entries(defaults)) sliders[key].value=value;
+  center=[1,0];time=0;paused=reducedMotion;lightning.checked=!reducedMotion;
+  selectWeather('storm');resetCamera();updatePlay();
+});
+const pointers=new Map();
+function moveWeather(event) {
+  if(weather==='calm') return;
+  const rect=canvas.getBoundingClientRect();
+  const x=(event.clientX-rect.left)/rect.width*2-1;
+  const y=1-(event.clientY-rect.top)/rect.height*2;
+  const {eye,forward,right,up}=cameraBasis();
+  const ray=forward.map((value,i)=>value+right[i]*x*rect.width/rect.height*fovTangent+up[i]*y*fovTangent);
+  // Place on the weather plane, including when the camera is below the clouds.
+  if(Math.abs(ray[1])<0.0001) {
+    document.getElementById('hint').textContent='请稍微俯视或仰视云层，再定位天气';
+    return;
+  }
+  const distance=(2-eye[1])/ray[1];
+  if(distance<=0 || distance*Math.hypot(...ray)>100) {
+    document.getElementById('hint').textContent='请朝向云层定位，或使用方向键微调';
+    return;
+  }
+  center=[eye[0]+ray[0]*distance,eye[2]+ray[2]*distance];
+  updateInteraction();
+}
+canvas.addEventListener('contextmenu',event=>event.preventDefault());
+canvas.addEventListener('pointerdown',event=>{
+  event.preventDefault();
+  canvas.focus({preventScroll:true});
+  canvas.setPointerCapture(event.pointerId);
+  const action=event.button===1 || event.button===2 || event.shiftKey?'pan':interactionMode;
+  pointers.set(event.pointerId,{x:event.clientX,y:event.clientY,action});
+  if(action==='weather' && pointers.size===1)moveWeather(event);
+});
+canvas.addEventListener('pointermove',event=>{
+  const previous=pointers.get(event.pointerId);
+  if(!previous)return;
+  const dx=event.clientX-previous.x,dy=event.clientY-previous.y;
+  if(pointers.size===2) {
+    const other=[...pointers.entries()].find(([id])=>id!==event.pointerId)[1];
+    const oldDistance=Math.hypot(previous.x-other.x,previous.y-other.y);
+    const newDistance=Math.hypot(event.clientX-other.x,event.clientY-other.y);
+    panCamera(dx/2,dy/2);
+    if(oldDistance>2 && newDistance>2)dollyCamera(oldDistance/newDistance);
+  } else if(previous.action==='pan') {
+    panCamera(dx,dy);
+  } else if(previous.action==='weather') {
+    moveWeather(event);
+  } else {
+    rotateCamera(dx,dy);
+  }
+  pointers.set(event.pointerId,{...previous,x:event.clientX,y:event.clientY});
+});
+function releasePointer(event) { pointers.delete(event.pointerId); }
+canvas.addEventListener('pointerup',releasePointer);
+canvas.addEventListener('pointercancel',releasePointer);
+canvas.addEventListener('lostpointercapture',releasePointer);
+canvas.addEventListener('wheel',event=>{
+  event.preventDefault();
+  const delta=event.deltaY*(event.deltaMode===1?16:event.deltaMode===2?canvas.clientHeight:1);
+  dollyCamera(Math.exp(Math.max(-0.6,Math.min(0.6,delta*0.0015))));
+},{passive:false});
+canvas.addEventListener('keydown',event=>{
+  const key=event.key.toLowerCase();
+  const arrows={arrowleft:[-1,0],arrowright:[1,0],arrowup:[0,1],arrowdown:[0,-1]};
+  if(arrows[key]) {
+    event.preventDefault();
+    const [x,y]=arrows[key];
+    if(interactionMode==='weather') {
+      center=[center[0]+x*0.3,center[1]-y*0.3];
+      dirty=true;
+    } else {
+      rotateCamera(x*8,-y*8);
+    }
+    return;
+  }
+  const movement={w:[0,0,-1],s:[0,0,1],a:[-1,0,0],d:[1,0,0],q:[0,-1,0],e:[0,1,0]};
+  if(!movement[key])return;
+  event.preventDefault();
+  const [side,vertical,back]=movement[key];
+  const speed=(event.shiftKey?1.2:0.3);
+  camera.target[0]+=speed*(side*Math.cos(camera.yaw)+back*Math.sin(camera.yaw));
+  camera.target[1]+=speed*vertical;
+  camera.target[2]+=speed*(-side*Math.sin(camera.yaw)+back*Math.cos(camera.yaw));
+  dirty=true;
+});
+canvas.addEventListener('blur',()=>pointers.clear());
+function fail(message) { errorPanel.hidden=false;errorPanel.textContent=message;statusLabel.textContent='渲染未启动'; }
+// One periodic 3D Worley texture supplies smooth, rounded low-frequency lobes.
+function createNoise(gl) {
+  const size=64, cells=8, data=new Uint8Array(size*size*size);
+  function hash(x,y,z,seed) {
+    let n=Math.imul(x,374761393)^Math.imul(y,668265263)^Math.imul(z,2147483647)^seed;
+    n=Math.imul(n^(n>>>13),1274126177);
+    return ((n^(n>>>16))>>>0)/4294967296;
+  }
+  const features=[];
+  for(let z=0;z<cells;z++)for(let y=0;y<cells;y++)for(let x=0;x<cells;x++)
+    features.push([hash(x,y,z,17),hash(x,y,z,53),hash(x,y,z,107)]);
+  for(let z=0;z<size;z++)for(let y=0;y<size;y++)for(let x=0;x<size;x++) {
+    const px=x/size*cells,py=y/size*cells,pz=z/size*cells;
+    const ix=Math.floor(px),iy=Math.floor(py),iz=Math.floor(pz);
+    let nearest=3;
+    for(let dz=-1;dz<=1;dz++)for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++) {
+      const cx=ix+dx,cy=iy+dy,cz=iz+dz;
+      const feature=features[((cz+cells)%cells*cells+(cy+cells)%cells)*cells+(cx+cells)%cells];
+      const distance=(cx+feature[0]-px)**2+(cy+feature[1]-py)**2+(cz+feature[2]-pz)**2;
+      nearest=Math.min(nearest,distance);
+    }
+    data[(z*size+y)*size+x]=Math.max(0,1-Math.sqrt(nearest)*0.88)*255;
+  }
+  const texture=gl.createTexture();
+  gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_3D,texture);
+  gl.texImage3D(gl.TEXTURE_3D,0,gl.R8,size,size,size,0,gl.RED,gl.UNSIGNED_BYTE,data);
+  gl.texParameteri(gl.TEXTURE_3D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_3D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+  for(const axis of [gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T,gl.TEXTURE_WRAP_R])gl.texParameteri(gl.TEXTURE_3D,axis,gl.REPEAT);
+}
+function startRenderer() {
+  const gl=canvas.getContext('webgl2',{alpha:false,antialias:false,powerPreference:'high-performance'});
+  if(!gl){fail('当前浏览器无法启动 WebGL 2。请使用启用硬件加速的新版 Edge 或 Chrome 打开此页面。');return;}
+  function compile(type,id) {
+    const shader=gl.createShader(type);gl.shaderSource(shader,document.getElementById(id).textContent.trim());gl.compileShader(shader);
+    if(!gl.getShaderParameter(shader,gl.COMPILE_STATUS))throw new Error(gl.getShaderInfoLog(shader));
+    return shader;
+  }
+  const program=gl.createProgram();
+  gl.attachShader(program,compile(gl.VERTEX_SHADER,'vertex'));gl.attachShader(program,compile(gl.FRAGMENT_SHADER,'fragment'));
+  gl.linkProgram(program);
+  if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw new Error(gl.getProgramInfoLog(program));
+  gl.useProgram(program);createNoise(gl);
+  const locations={};
+  for(const name of ['Resolution','Time','Coverage','Intensity','Radius','Softness','Sun','Eye','Forward','Right','Up','Fov','Flash','Weather','Steps','Center','FlashOffset','Noise'])locations[name]=gl.getUniformLocation(program,'u'+name);
+  gl.uniform1i(locations.Noise,0);
+  function resize() {
+    const scale=Number(document.getElementById('quality').value);
+    const rect=canvas.getBoundingClientRect();
+    const factor=Math.min(scale,1400/Math.max(1,rect.width));
+    canvas.width=Math.max(1,Math.round(rect.width*factor));canvas.height=Math.max(1,Math.round(rect.height*factor));
+    gl.viewport(0,0,canvas.width,canvas.height);dirty=true;
+  }
+  new ResizeObserver(resize).observe(canvas.parentElement);
+  document.getElementById('quality').addEventListener('change',resize);
+  canvas.addEventListener('webglcontextlost',event=>{event.preventDefault();lost=true;fail('图形上下文已暂停，正在等待浏览器恢复。');});
+  canvas.addEventListener('webglcontextrestored',()=>location.reload());
+  resize();
+  function frame(timestamp) {
+    if(lost)return;
+    requestAnimationFrame(frame);
+    const seconds=timestamp/1000;
+    const delta=previousTime?Math.min(seconds-previousTime,0.1):0;
+    previousTime=seconds;
+    if(document.hidden)return;
+    if(!paused)time+=delta;
+    if(!paused && lightning.checked && !flashButton.disabled && time>nextFlash){triggerFlash(seconds);nextFlash=time+6+Math.random()*5;}
+    const age=seconds-flashStarted;
+    const flash=age>=0 && age<0.85?Math.exp(-age*5)*Math.pow(Math.sin(age*15),2):0;
+    if(paused && !dirty && age>1)return;
+    dirty=false;
+    gl.uniform2f(locations.Resolution,canvas.width,canvas.height);
+    gl.uniform1f(locations.Time,time);
+    gl.uniform1f(locations.Coverage,Number(sliders.coverage.value)/100);
+    gl.uniform1f(locations.Intensity,Number(sliders.intensity.value)/100);
+    gl.uniform1f(locations.Radius,Number(sliders.radius.value)/100*9);
+    gl.uniform1f(locations.Softness,Number(sliders.softness.value)/100);
+    gl.uniform1f(locations.Sun,Number(sliders.sun.value)*Math.PI/180);
+    const basis=cameraBasis();
+    gl.uniform3fv(locations.Eye,basis.eye);
+    gl.uniform3fv(locations.Forward,basis.forward);
+    gl.uniform3fv(locations.Right,basis.right);
+    gl.uniform3fv(locations.Up,basis.up);
+    gl.uniform1f(locations.Fov,fovTangent);
+    gl.uniform1f(locations.Flash,flash);
+    gl.uniform1i(locations.Weather,scenes[weather].type);
+    gl.uniform1i(locations.Steps,document.getElementById('quality').value==='1'?96:64);
+    gl.uniform2fv(locations.Center,center);gl.uniform2fv(locations.FlashOffset,flashOffset);
+    gl.drawArrays(gl.TRIANGLES,0,3);
+    frameCount++;
+    if(seconds-fpsStarted>1.2){statusLabel.textContent=paused?'已暂停 · 可继续调节':'实时体积云 · '+Math.round(frameCount/(seconds-fpsStarted))+' FPS';frameCount=0;fpsStarted=seconds;}
+  }
+  statusLabel.textContent='实时体积云';
+  requestAnimationFrame(frame);
+}
+updateControls();updatePlay();updateInteraction();
+try{startRenderer();}catch(error){console.error(error);fail('云层渲染启动失败。'+error.message);}
+</script>
+</body>
+</html>

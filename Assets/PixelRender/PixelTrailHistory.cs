@@ -26,7 +26,7 @@ namespace TA.PixelRender
         }
         sealed class Generation
         {
-            public readonly RenderTexture[] data=new RenderTexture[4];
+            public readonly RenderTexture[] data=new RenderTexture[5];
             public PixelFrameData frame;public long born,expire;
             public ComputeBuffer activity;
             public bool readbackPending,alive=true;
@@ -34,8 +34,8 @@ namespace TA.PixelRender
         readonly Dictionary<Renderer,Input> inputs=new Dictionary<Renderer,Input>();
         readonly List<Renderer> seen=new List<Renderer>(),removed=new List<Renderer>();
         readonly List<Generation> generations=new List<Generation>();
-        readonly RenderTexture[] basis=new RenderTexture[4],ping=new RenderTexture[4];
-        readonly RenderTexture[] before=new RenderTexture[4],after=new RenderTexture[4];
+        readonly RenderTexture[] basis=new RenderTexture[5],ping=new RenderTexture[5];
+        readonly RenderTexture[] before=new RenderTexture[5],after=new RenderTexture[5];
         readonly MaterialPropertyBlock properties=new MaterialPropertyBlock(),rendererProperties=new MaterialPropertyBlock();
         CommandBuffer capture;
         Material resolve;
@@ -45,26 +45,32 @@ namespace TA.PixelRender
         Matrix4x4 projection,orientation;
         long lastFrame=long.MinValue;
         double lastTime;
-        int width,height,scale,margin,rate,lifetime;
+        double presentationTime;
+        PixelAnimationClock presentationClock;
+        int width,height,scale,cacheScale,margin,rate,lifetime;
         int epoch;
         public int Count=>generations.Count;
         public int PublishedCount{get;private set;}
         public RenderTexture LatestDepth=>Count>0?generations[Count-1].data[2]:null;
         static RenderTexture Target(string name,int w,int h,int index,int depth=0,bool randomWrite=false)
         {
-            var rt=new RenderTexture(w,h,depth,index==2?RenderTextureFormat.ARGBFloat:index==4?RenderTextureFormat.ARGB32:RenderTextureFormat.ARGBHalf,RenderTextureReadWrite.Linear)
+            var rt=new RenderTexture(w,h,depth,index==2?RenderTextureFormat.ARGBFloat:RenderTextureFormat.ARGBHalf,RenderTextureReadWrite.Linear)
             {name=name,filterMode=FilterMode.Point,wrapMode=TextureWrapMode.Clamp,enableRandomWrite=randomWrite,hideFlags=HideFlags.HideAndDontSave};rt.Create();return rt;
         }
         static bool Equal(Matrix4x4 a,Matrix4x4 b){for(int k=0;k<16;k++)if(Mathf.Abs(a[k]-b[k])>1e-6f)return false;return true;}
-        public void Prepare(PixelCamera surface,Camera camera,PixelSubpixelTrail settings)
+        public void Prepare(PixelCamera surface,PixelSubpixelTrail settings,PixelAnimationClock clock)
         {
             var orient=surface.Frame.View;orient.m03=orient.m13=orient.m23=0;
-            int nextRate=Mathf.Clamp(settings.updateRate,1,60),nextMargin=Mathf.Clamp(settings.cacheMargin,0,64),nextLifetime=Mathf.Clamp(settings.lifetimeFrames,0,4);
-            double now=settings.SampleTime;long tick=settings.FrameIndex;
-            if(width!=surface.Output.width||height!=surface.Output.height||scale!=surface.InformationScale||margin!=nextMargin||rate!=nextRate||lifetime!=nextLifetime||now<lastTime||!Equal(projection,surface.Frame.GPUProjection)||!Equal(orientation,orient))
+            int nextRate=Mathf.Clamp(clock?clock.presentationRate:settings.updateRate,1,60),nextMargin=Mathf.Clamp(settings.cacheMargin,0,64),nextLifetime=Mathf.Clamp(settings.lifetimeFrames,0,4);
+            double now=clock?clock.SampleTime:settings.SampleTime;
+            long tick=clock?clock.FrameAt(now):settings.FrameIndex;
+            int nextCacheScale=settings.highResolutionHistory?surface.InformationScale:1;
+            if(!ReferenceEquals(presentationClock,clock)||width!=surface.Output.width||height!=surface.Output.height||scale!=surface.InformationScale||cacheScale!=nextCacheScale||margin!=nextMargin||rate!=nextRate||lifetime!=nextLifetime||now<lastTime||!Equal(projection,surface.Frame.GPUProjection)||!Equal(orientation,orient))
             {
                 Dispose();width=surface.Output.width;height=surface.Output.height;scale=surface.InformationScale;margin=nextMargin;rate=nextRate;lifetime=nextLifetime;
+                cacheScale=nextCacheScale;
                 projection=surface.Frame.GPUProjection;orientation=orient;Initialize(surface);
+                presentationClock=clock;
             }
             for(int i=Count-1;i>=0;i--)if(tick>=generations[i].expire){ReleaseGeneration(generations[i]);generations.RemoveAt(i);}
             seen.Clear();
@@ -96,9 +102,12 @@ namespace TA.PixelRender
             if(lastFrame!=long.MinValue&&tick!=lastFrame)
             {
                 bool hasMotion=false;foreach(var input in inputs.Values)hasMotion|=input.pending.Count>0;
-                if(hasMotion)Publish(surface,settings,tick);
+                double start=clock?presentationTime:(double)(tick-1)/rate;
+                double duration=clock?now-start:1.0/rate;
+                if(hasMotion)Publish(surface,settings,tick,start,duration);
                 foreach(var input in inputs.Values)input.pending.Clear();
             }
+            if(tick!=lastFrame)presentationTime=now;
             lastFrame=tick;lastTime=now;
         }
         static bool EqualApprox(Matrix4x4 a,Matrix4x4 b,float tolerance){for(int i=0;i<16;i++)if(Mathf.Abs(a[i]-b[i])>tolerance)return false;return true;}
@@ -124,12 +133,12 @@ namespace TA.PixelRender
             capture=new CommandBuffer{name="Publish immutable pixel trail generation"};
             var shader=Resources.Load<Shader>("PixelTrailResolve");if(shader)resolve=new Material(shader){hideFlags=HideFlags.HideAndDontSave};
             activityShader=Resources.Load<ComputeShader>("PixelTrailActivity");
-            int cw=width+margin*2,ch=height+margin*2;
-            for(int i=0;i<4;i++){before[i]=Target("Trail reference pose "+i,cw,ch,i,i==0?24:0);after[i]=Target("Trail candidate pose "+i,cw,ch,i,i==0?24:0);}
+            int cw=(width+margin*2)*cacheScale,ch=(height+margin*2)*cacheScale;
+            for(int i=0;i<5;i++){before[i]=Target("Trail reference pose "+i,cw,ch,i,i==0?24:0);after[i]=Target("Trail candidate pose "+i,cw,ch,i,i==0?24:0);}
             fullscreen=new Mesh{name="Pixel trail fullscreen",hideFlags=HideFlags.HideAndDontSave};
             fullscreen.vertices=new[]{new Vector3(-1,-1,0),new Vector3(-1,3,0),new Vector3(3,-1,0)};fullscreen.triangles=new[]{0,1,2};fullscreen.UploadMeshData(true);
-            for(int i=0;i<4;i++){basis[i]=Target("Trail immutable scene "+i,surface.Albedo.width,surface.Albedo.height,i,i==0?24:0);ping[i]=Target("Trail resolved attributes "+i,surface.Albedo.width,surface.Albedo.height,i,i==0?24:0);}
-            baseline=Target("Trail baseline output",width,height,4);protectedOutput=Target("Trail protected output",width,height,4);
+            for(int i=0;i<5;i++){basis[i]=Target("Trail immutable scene "+i,surface.Albedo.width,surface.Albedo.height,i,i==0?24:0);ping[i]=Target("Trail resolved attributes "+i,surface.Albedo.width,surface.Albedo.height,i,i==0?24:0);}
+            baseline=Target("Trail baseline output",width,height,0);protectedOutput=Target("Trail protected output",width,height,0);
         }
         void RecordPose(PixelCamera surface,Renderer renderer,Input input,Mesh mesh,Matrix4x4 matrix,RenderTexture[] targets,Matrix4x4 referenceProjection)
         {
@@ -137,6 +146,7 @@ namespace TA.PixelRender
             capture.SetGlobalMatrix("_PixelCaptureVP",referenceProjection*surface.Frame.View);capture.SetGlobalMatrix("_PixelCaptureView",surface.Frame.View);
             capture.SetGlobalMatrix("_PixelObjectSnap",Matrix4x4.identity);capture.SetGlobalMatrix("_PixelRigidDelta",Matrix4x4.identity);capture.SetGlobalMatrix("_PixelRigidNormal",Matrix4x4.identity);
             capture.SetGlobalFloat("_PixelSurfaceId",input.emitter.SurfaceId);capture.SetGlobalFloat("_PixelCaptureLayer",renderer.gameObject.layer);
+            PixelCamera.BindBakedGI(capture,renderer,LightmapSettings.lightmaps);
             var materials=renderer.sharedMaterials;renderer.GetPropertyBlock(rendererProperties);
             for(int sub=0;sub<Mathf.Min(materials.Length,mesh.subMeshCount);sub++)
             {
@@ -144,18 +154,25 @@ namespace TA.PixelRender
                 renderer.GetPropertyBlock(properties,sub);capture.DrawMesh(mesh,matrix,material,sub,pass,properties.isEmpty?rendererProperties:properties);
             }
         }
-        void Publish(PixelCamera surface,PixelSubpixelTrail settings,long tick)
+        void Publish(PixelCamera surface,PixelSubpixelTrail settings,long tick,double start,double duration)
         {
             if(!activityShader)return;
-            int w=width+margin*2,h=height+margin*2,version=epoch;
+            int w=(width+margin*2)*cacheScale,h=(height+margin*2)*cacheScale,version=epoch;
             var gen=new Generation{born=tick,expire=tick+lifetime,frame=surface.Frame,activity=new ComputeBuffer(Mathf.Max(1,seen.Count),sizeof(uint))};
-            for(int i=0;i<4;i++)gen.data[i]=Target("Trail generation "+tick+" attribute "+i,w,h,i,0,true);
+            for(int i=0;i<5;i++)gen.data[i]=Target("Trail generation "+tick+" attribute "+i,w,h,i,0,true);
             capture.Clear();capture.SetViewport(new Rect(0,0,w,h));
             foreach(var target in gen.data){capture.SetRenderTarget(target);capture.ClearRenderTarget(false,true,Color.clear);}
-            var extended=projection;for(int j=0;j<4;j++){extended[0,j]*=(float)width/w;extended[1,j]*=(float)height/h;}
-            // Reproduce the body's selected information sample even for even information scales.
-            var referenceProjection=extended;float sampleOffset=(Mathf.Floor(scale*.5f)+.5f)/scale-.5f;
-            referenceProjection.m03-=2*sampleOffset/w;referenceProjection.m13+=(SystemInfo.graphicsUVStartsAtTop?1:-1)*2*sampleOffset/h;
+            // Extend the selected history grid with an output-pixel margin. Full resolution
+            // matches the live MRT; output resolution gets a selected-centre bias below.
+            var referenceProjection=projection;
+            for(int j=0;j<4;j++){referenceProjection[0,j]*=(float)(width*cacheScale)/w;referenceProjection[1,j]*=(float)(height*cacheScale)/h;}
+            if(cacheScale!=scale)
+            {
+                // Match the live selected information sample, including even scales.
+                float sampleOffset=(Mathf.Floor(scale*.5f)+.5f)/scale-.5f;
+                referenceProjection.m03-=2*sampleOffset/w;
+                referenceProjection.m13+=(SystemInfo.graphicsUVStartsAtTop?1:-1)*2*sampleOffset/h;
+            }
             int clearKernel=activityShader.FindKernel("Clear"),compareKernel=activityShader.FindKernel("Compare"),accumulateKernel=activityShader.FindKernel("Accumulate");
             capture.SetComputeBufferParam(activityShader,clearKernel,"_Activity",gen.activity);capture.SetComputeIntParam(activityShader,"_Count",Mathf.Max(1,seen.Count));
             capture.DispatchCompute(activityShader,clearKernel,(Mathf.Max(1,seen.Count)+63)/64,1,1);
@@ -166,8 +183,8 @@ namespace TA.PixelRender
             string[] attributes={"Albedo","Normal","Depth"};
             for(int i=0;i<3;i++){capture.SetComputeTextureParam(activityShader,compareKernel,"_Before"+attributes[i],before[i]);capture.SetComputeTextureParam(activityShader,compareKernel,"_After"+attributes[i],after[i]);}
             capture.SetComputeBufferParam(activityShader,accumulateKernel,"_Activity",gen.activity);
-            string[] cacheNames={"Albedo","Normal","Depth","Emission"};
-            for(int i=0;i<4;i++)
+            string[] cacheNames={"Albedo","Normal","Depth","Emission","BakedGI"};
+            for(int i=0;i<5;i++)
             {
                 capture.SetComputeTextureParam(activityShader,accumulateKernel,"_Sample"+cacheNames[i],after[i]);
                 capture.SetComputeTextureParam(activityShader,accumulateKernel,"_Cache"+cacheNames[i],gen.data[i]);
@@ -188,13 +205,13 @@ namespace TA.PixelRender
                 var samples=new List<(Matrix4x4 matrix,float phase)>();
                 foreach(var piece in pieces)
                 {
-                    int divisions=SampleDivisions(surface,renderer,input.emitter,mesh,piece,settings.maxSubdivisions);
+                    int divisions=SampleDivisions(surface,renderer,input.emitter,mesh,piece,settings.maxSubdivisions,cacheScale);
                     for(int j=0;j<=divisions;j++)
                     {
                         float fraction=(float)j/divisions;
                         var matrix=AlignedMatrix(surface,renderer,input.emitter,Pose.Between(piece.a,piece.b,fraction));
-                        double time=piece.ta+(piece.tb-piece.ta)*fraction,start=(double)(tick-1)/rate;
-                        float phase=Mathf.Clamp01((float)((time-start)*rate));
+                        double time=piece.ta+(piece.tb-piece.ta)*fraction;
+                        float phase=Mathf.Clamp01((float)((time-start)/duration));
                         if(samples.Count>0&&EqualApprox(samples[samples.Count-1].matrix,matrix,.000001f))samples[samples.Count-1]=(matrix,phase);
                         else samples.Add((matrix,phase));
                     }
@@ -236,7 +253,7 @@ namespace TA.PixelRender
                 finally{gen.readbackPending=false;gen.activity?.Release();gen.activity=null;}
             });
         }
-        static int SampleDivisions(PixelCamera surface,Renderer renderer,PixelTrailEmitter emitter,Mesh mesh,Piece piece,int angularBudget)
+        static int SampleDivisions(PixelCamera surface,Renderer renderer,PixelTrailEmitter emitter,Mesh mesh,Piece piece,int angularBudget,int historyScale)
         {
             var relative=PixelTrailEmitter.RelativeMatrix(emitter.transform,renderer.transform);var bounds=mesh.bounds;float radius=0;
             for(int corner=0;corner<8;corner++)
@@ -249,17 +266,19 @@ namespace TA.PixelRender
             float angle=Quaternion.Angle(piece.a.r,piece.b.r),maxScale=Mathf.Max(piece.a.s.x,piece.a.s.y,piece.a.s.z,piece.b.s.x,piece.b.s.y,piece.b.s.z);
             float deformation=radius*(angle*Mathf.Deg2Rad*maxScale+(piece.b.s-piece.a.s).magnitude)/Mathf.Min(pixel.x,pixel.y);
             int angular=Mathf.Clamp(Mathf.CeilToInt(angle/10),1,Mathf.Clamp(angularBudget,1,32));
-            // The angular quality budget never caps the half-pixel path sampling required for coverage.
-            return Mathf.Max(angular,Mathf.CeilToInt(2*(translation+deformation)));
+            // Keep the continuous path within half a history pixel before origin alignment.
+            // The angular quality budget never caps the sampling required for coverage.
+            return Mathf.Max(angular,Mathf.CeilToInt(2*historyScale*(translation+deformation)));
         }
         static RenderTargetIdentifier[] Ids(RenderTexture[] textures)=>new RenderTargetIdentifier[]{textures[0],textures[1],textures[2],textures[3]};
-        static RenderTexture[] Current(PixelCamera s)=>new[]{s.Albedo,s.WorldNormal,s.LinearDepth,s.Radiance};
-        public void SaveScene(CommandBuffer cmd,PixelCamera s){var current=Current(s);for(int i=0;i<4;i++)cmd.CopyTexture(current[i],basis[i]);}
+        static RenderTexture[] Current(PixelCamera s)=>new[]{s.Albedo,s.WorldNormal,s.LinearDepth,s.Radiance,s.BakedGI};
+        public void SaveScene(CommandBuffer cmd,PixelCamera s){var current=Current(s);for(int i=0;i<5;i++)cmd.CopyTexture(current[i],basis[i]);}
         public void SaveOutput(CommandBuffer cmd,PixelCamera s){cmd.CopyTexture(s.Output,baseline);}
         void Globals(CommandBuffer cmd,PixelCamera s)
         {
             cmd.SetGlobalVector("_TrailInfo",new Vector4(s.Albedo.width,s.Albedo.height,1f/s.Albedo.width,1f/s.Albedo.height));
             cmd.SetGlobalVector("_TrailOutput",new Vector4(width,height,1f/width,1f/height));cmd.SetGlobalInt("_TrailScale",scale);
+            cmd.SetGlobalInt("_TrailCacheScale",cacheScale);
             cmd.SetGlobalTexture("_TrailBaseDepth",basis[2]);cmd.SetGlobalTexture("_TrailBaseAlbedo",basis[0]);
         }
         public void Resolve(CommandBuffer cmd,PixelCamera s,PixelSubpixelTrail settings,Color background)
@@ -271,15 +290,15 @@ namespace TA.PixelRender
             {
                 var delta=s.Frame.View*gen.frame.InverseView;Vector3 translation=delta.GetColumn(3);
                 var projected=projection*new Vector4(translation.x,translation.y,0,0);
-                var shift=new Vector2(Mathf.Round(projected.x*width*.5f),Mathf.Round(projected.y*height*.5f));
+                var shift=new Vector2(Mathf.Round(projected.x*width*cacheScale*.5f),Mathf.Round(projected.y*height*cacheScale*.5f));
                 if(SystemInfo.graphicsUVStartsAtTop)shift.y=-shift.y;
-                cmd.SetGlobalVector("_TrailOffset",new Vector4(shift.x,shift.y,-translation.z,margin));
-                cmd.SetGlobalVector("_TrailGenerationAge",new Vector4(settings.FrameIndex-gen.born,lifetime,0,0));
+                cmd.SetGlobalVector("_TrailOffset",new Vector4(shift.x,shift.y,-translation.z,margin*cacheScale));
+                cmd.SetGlobalVector("_TrailGenerationAge",new Vector4(lastFrame-gen.born,lifetime,0,0));
                 cmd.SetGlobalVector("_TrailCacheSize",new Vector4(gen.data[0].width,gen.data[0].height,1f/gen.data[0].width,1f/gen.data[0].height));
-                string[] names={"Albedo","Normal","Depth","Emission"};
-                for(int i=0;i<4;i++){cmd.SetGlobalTexture("_TrailCurrent"+names[i],current[i]);cmd.SetGlobalTexture("_TrailCache"+names[i],gen.data[i]);}
+                string[] names={"Albedo","Normal","Depth","Emission","BakedGI"};
+                for(int i=0;i<5;i++){cmd.SetGlobalTexture("_TrailCurrent"+names[i],current[i]);cmd.SetGlobalTexture("_TrailCache"+names[i],gen.data[i]);}
                 cmd.SetRenderTarget(Ids(ping),ping[0].depthBuffer);cmd.DrawMesh(fullscreen,Matrix4x4.identity,resolve,0,0);
-                for(int i=0;i<4;i++)cmd.CopyTexture(ping[i],current[i]);
+                for(int i=0;i<5;i++)cmd.CopyTexture(ping[i],current[i]);
             }
         }
         public void Protect(CommandBuffer cmd,PixelCamera s)

@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Photon 1.4 · 云形观察台</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header><div class="wordmark"><i aria-hidden="true">◉</i> PHOTON <span>v1.4</span></div><span class="head-detail">云形观察台</span></header>
+<main>
+ <div class="toolbar"><div><span class="caption">云层</span><select id="layer" aria-label="云层"></select></div><div class="seg" aria-label="观察方式"><button id="plan" aria-pressed="true">水平切片</button><button id="section" aria-pressed="false">垂直剖面</button><button id="shell" aria-pressed="false">云形外壳</button></div></div>
+ <div class="instrument">
+ <section class="visual">
+ <div id="view"><canvas id="map" aria-label="云密度观察窗口，可拖动或用方向键平移" tabindex="0"></canvas>
+ <div class="view-label"><span id="latin"></span><h1 id="title"></h1></div>
+ <div id="scale"></div><div id="position"></div>
+ <div id="error" role="alert" hidden></div></div>
+ <div class="transport"><button id="play">播放</button><label for="time">风场时间</label><input id="time" type="range" min="0" max="3600" value="0" step=".1"><output id="clock"></output>
+ <select id="rate" aria-label="播放速度"><option value="1">1×</option><option value="5">5×</option><option value="20">20×</option><option value="60">60×</option></select></div>
+ <div class="stages"><div class="section-head"><h2>云形生成阶段</h2><span id="galleryHint">同一位置 · 同一时刻</span></div><div id="gallery"></div><p id="explain"></p></div>
+ </section>
+ <aside><div class="section-head"><h2>观察参数</h2><button class="link" id="reset">恢复本层初值</button></div>
+ <section><h3>切片</h3><div id="viewControls"></div><button id="centerView" class="link">回到观察中心</button></section>
+ <section><h3>天气输入</h3><div id="weatherControls"></div></section>
+ <section><h3>云形与漂移</h3><div id="shapeControls"></div></section></aside>
+ </div>
+ <footer><span id="gesture">拖动平移 · 滚轮缩放 · 空格播放或暂停</span><span>Photon Shaders / SixthSurge · <a href="PHOTON-LICENSE.txt">原包许可</a></span></footer>
+</main>
+<script src="textures.js"></script><script src="density-shader.js"></script><script src="surface.js"></script><script src="viewer.js"></script>
+</body></html>

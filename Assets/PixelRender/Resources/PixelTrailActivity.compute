@@ -7,8 +7,8 @@ Texture2D<float4> _AfterAlbedo,_AfterNormal,_AfterDepth;
 int _Count,_Index;
 int2 _Size;
 float _DepthThreshold,_NormalCosine,_ColorThreshold;
-Texture2D<float4> _SampleAlbedo,_SampleNormal,_SampleDepth,_SampleEmission;
-RWTexture2D<float4> _CacheAlbedo,_CacheNormal,_CacheDepth,_CacheEmission;
+Texture2D<float4> _SampleAlbedo,_SampleNormal,_SampleDepth,_SampleEmission,_SampleBakedGI;
+RWTexture2D<float4> _CacheAlbedo,_CacheNormal,_CacheDepth,_CacheEmission,_CacheBakedGI;
 float _Phase;
 [numthreads(64,1,1)]
 void Clear(uint3 id:SV_DispatchThreadID)
@@ -36,5 +36,6 @@ void Accumulate(uint3 id:SV_DispatchThreadID)
     // Newer sampled pose wins. At the same time, use the physically nearest visible surface.
     if(old.a>.5&&(_Phase<emission.a||(_Phase==emission.a&&sample.r>=old.r)))return;
     _CacheAlbedo[id.xy]=_SampleAlbedo[id.xy];_CacheNormal[id.xy]=_SampleNormal[id.xy];
+    _CacheBakedGI[id.xy]=_SampleBakedGI[id.xy];
     _CacheDepth[id.xy]=sample;_CacheEmission[id.xy]=float4(_SampleEmission[id.xy].rgb,_Phase);
 }
